@@ -6,6 +6,8 @@ This document is the curated durable memory for the Solips project. It is read a
 
 ## 1. Approved Decisions
 
+- **Local development setup (2026-11-29)**: User clarified that only MySQL and Redis should run in Docker. Run Java, frontend and Python directly on Windows. Do not initialize or run the earlier portable MySQL installation on Windows.
+
 - **Kiosk recognition-only demo (2026-11-15, source implemented; live verification pending)**: User approved rapid implementation on existing kiosk screen with no login/device token for LOCAL TEST only. Public exact POST /api/kiosk/recognize, one multipart image; envelope result contains only success/reason, no identity/vector/score. No attendance/history/image/database writes. Read ACTIVE nondeleted employees' compatible enrolled embeddings; employee score=max sample cosine, top1/top2 distinct employees; inclusive defaults top1>=.50 and margin>=.08, one eligible employee score threshold only. Protected Python embedding API remains internal. Camera requests serial ~1fps, quiet no-face, quality guidance, ~3s result cooldown, infra/no-samples pause explicit retry. UI explicitly demo/not saved, no liveness. Coding owns relevant backend/tests/existing enrollment docs; Hard UI owns kiosk/client/loop/tests; coordinator owns this file. Existing no-recognition historical scope superseded only for this demo; no persistent attendance approved.
 
 - **Guided auto enrollment capture (2026-11-15, implemented; live verification pending)**: User approved live quality feedback and automatic capture only after passing checks and short stability hold, collecting three samples for review/retake, then explicit Admin Save. Keep quality thresholds initially; inspect capture resolution. No recognition/liveness. Probe frames are not durably stored; user explicitly accepts multipart parser temporary disk spooling. Contract: Admin POST /api/employees/{id}/face/quality, single multipart image; Java proxies authenticated Python /enrollment/quality file; returns image dimensions, normalized faceBox and scalar quality, no embeddings. Implementation defaults: sequential >=750ms probes, >=3 passes spanning >=1.5s and geometry stability, >=1s intersample delay; exact probed Blob retained; stop on infrastructure errors pending explicit retry. Coding owns backend/Python/tests/docs; Hard UI owns frontend client/dialog/loop/tests; coordinator owns this file. Final persistence/revision/quality checks remain unchanged.
@@ -56,6 +58,8 @@ This document is the curated durable memory for the Solips project. It is read a
 
 ## 2. Assumptions
 
+- **Attendance recovery (2026-11-29)**: User explicitly opted out of clarification and requested milestone commits. Treat the supplied week 6 Word report as the recovery contract, not proof that implementation is present. Preserve the existing recognition demo until its replacement is ready; keep persistent biometric writes disabled until PAD is validated with a real camera. Proposed defaults for week 7 (not user-approved design decisions): manager review limited to managed departments, append-only audit, manual code/PIN requests do not affect totals before approval, employee history limited to the authenticated user's linked employee, Vietnam business dates.
+
 - **Host Runtime Support**:
   - Markdown manifests follow the VS Code Custom Agents specification.
   - Runtime availability of the exact `9router-github-copilot/*` models depends on the host routing environment and cannot be statically verified during repository authoring.
@@ -69,6 +73,12 @@ This document is the curated durable memory for the Solips project. It is read a
 ---
 
 ## 3. Current State
+
+- **Attendance recovery milestones (2026-11-29)**: User approved using available agents in place of unavailable specialists. Local commits `2611cc6`, `5a597a7`, `fe22e94`, `421cab1`, `2154395`, `0443140`, and `0854e7b` restore scheduling, holidays, kiosk devices and receipts, daily/log queries, gated biometric ingestion with PAD and Redis, and implement employee corrections, scoped manager review and audit, pending PIN submissions, day/month reports and CSV/XLSX, and employee/kiosk UI. Verified 155 Java tests, 47 offline Python tests, and 132 frontend tests plus frontend build/lint. No push. Daily aggregation is computed on read, not scheduled or persisted; live application/MySQL locking, Redis dedup, and camera/model validation remain outstanding. Keep biometric writes disabled pending validation. See `core-service/attendance.md`.
+
+- **Docker data services (2026-11-29)**: Docker Desktop Linux engine is active. `solips-mysql` (`mysql:8.4`) and `solips-redis` (`redis:8-alpine`) are healthy, bind only `127.0.0.1` on ports 3306 and 6379, and use named volumes and generated local credentials. An authenticated MySQL query against `solips` from the Windows host, authenticated Redis `PING`, and both Windows port probes passed. No application connection settings changed; supply Spring datasource overrides at launch. No native database service was started.
+
+- **Windows development baseline (2026-11-29)**: Installed per-user Node.js 24.22.3, Temurin JDK 21.0.13.1, uv, Python 3.11.18, and portable MySQL Community 8.4 (server and client version commands verified; no data directory, schema or service initialized). Maven Wrapper 3.10.0 resolves. Installed frontend lockfile dependencies and Python dependencies, including InsightFace, in ignored `face-service/.venv`. Existing frontend build and 118 tests, 42 offline Python tests, and 27 focused Java kiosk tests passed. On this Windows C:/D: layout use `-Dsurefire.useManifestOnlyJar=false` for the Java tests. ONNX Runtime import cannot load its native DLL; install the official x64 Visual C++ Redistributable and retry the import before downloading models. Redis, live InsightFace/PAD artifacts, database integration and webcam operation remain unverified. Git author identity is not configured on this Windows installation.
 
 - **Kiosk demo implementation completed (2026-11-15)**: Backend public exact POST /api/kiosk/recognize returns only success/reason and reuses protected Python embedding; read-only ACTIVE/nondeleted compatible sample projection, distinct employee max-cosine top1>=.50/margin>=.08 rules. Frontend existing kiosk serial1fps capture/result cooldown3s/explicit retry on infrastructure or no-samples, demo no-storage wording. Coding reports30 focused kiosk/repository tests +21 enrollment/config regression tests pass; coordinator verified persisted kiosk/repository reports30 errors0/failures0 and whitespace check. Hard UI reports16 tests, targeted lint/build pass. No schema/data writes, service restart or real camera/recognition requests performed. Java restart and frontend refresh needed; Python unchanged. Real repository JPQL against MySQL and webcam E2E remain unverified; repository contract tests are not live persistence tests. Public endpoint is local demo only, no liveness or persisted attendance.
 
@@ -144,6 +154,8 @@ This document is the curated durable memory for the Solips project. It is read a
 
 ## 4. Blockers
 
+
+- **Attendance verification (2026-11-29)**: No original code was found in Git; current feature commits are reconstructions from the report. No reviewed PAD model/profile is bundled and live ONNX import was previously blocked by a Windows DLL dependency. Provision and verify the schema on an isolated database before running against existing data. Do not treat offline tests as evidence for real-camera performance, liveness, or Redis/MySQL concurrency.
 
 
 - **Database safety (2026-10-24)**: Read-only planning inspection reports current application configuration has `ddl-auto: update`; starting the application or context tests may modify persistent MySQL schema. Do not start either for entity verification. Configuration also reportedly contains hardcoded credentials; values are not recorded here and configuration changes are outside this task.
