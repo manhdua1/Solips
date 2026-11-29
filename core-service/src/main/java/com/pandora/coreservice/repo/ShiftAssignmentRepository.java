@@ -21,6 +21,9 @@ public interface ShiftAssignmentRepository extends JpaRepository<ShiftAssignment
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<ShiftAssignment> findForUpdateById(UUID id);
 
+        Page<ShiftAssignment> findByEmployeeIdAndStatusAndWindowEndUtcBefore(UUID employeeId, AssignmentStatus status,
+                                                                                                                                           Instant now, Pageable pageable);
+
     @Query("""
             select a from ShiftAssignment a
             where (:employeeId is null or a.employee.id = :employeeId)

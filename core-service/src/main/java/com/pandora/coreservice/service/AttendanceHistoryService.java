@@ -7,6 +7,7 @@ import com.pandora.coreservice.entity.Holiday;
 import com.pandora.coreservice.entity.ShiftAssignment;
 import com.pandora.coreservice.exception.AppException;
 import com.pandora.coreservice.exception.ErrorCode;
+import com.pandora.coreservice.repo.AttendanceCorrectionDecisionRepository;
 import com.pandora.coreservice.repo.AttendanceLogRepository;
 import com.pandora.coreservice.repo.HolidayRepository;
 import com.pandora.coreservice.repo.ShiftAssignmentRepository;
@@ -20,9 +21,11 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import static com.pandora.coreservice.entity.AssignmentStatus.ASSIGNED;
+import static com.pandora.coreservice.entity.AttendanceCorrectionDecision.Outcome.APPROVED;
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +35,14 @@ public class AttendanceHistoryService {
     private final AttendanceLogRepository logs;
     private final HolidayRepository holidays;
     private final Clock attendanceClock;
+    private final AttendanceAccountService accounts;
+    private final AttendanceCorrectionDecisionRepository decisions;
+
+    public PageResponse<AttendanceDto.Daily> ownDaily(UUID userId, int page, int size, LocalDate date,
+                                                       LocalDate fromDate, LocalDate toDate) {
+        var employee = accounts.requireEmployee(userId, null, false);
+        return daily(page, size, employee.getId(), date, fromDate, toDate);
+    }
 
     public PageResponse<AttendanceDto.Daily> daily(int page, int size, UUID employeeId, LocalDate date,
                                                    LocalDate fromDate, LocalDate toDate) {
@@ -69,14 +80,22 @@ public class AttendanceHistoryService {
             return Map.of();
         }
         var shifts = assignments.findDailyShifts(anchors.stream().map(ShiftAssignment::getId).toList(), ASSIGNED);
-        var scansByShift = logs.findScanTimes(shifts.stream().map(ShiftAssignment::getId).toList()).stream()
+        var shiftIds = shifts.stream().map(ShiftAssignment::getId).toList();
+        var effectiveTimes = decisions.findEffectiveTimes(shiftIds, APPROVED).stream().collect(Collectors.toMap(
+            AttendanceCorrectionDecisionRepository.EffectiveTimes::getAssignmentId, Function.identity()));
+        var scansByShift = logs.findScanTimes(shiftIds).stream()
                 .collect(Collectors.groupingBy(AttendanceLogRepository.ScanTimeSource::getAssignmentId,
                         Collectors.mapping(AttendanceLogRepository.ScanTimeSource::getScanTime, Collectors.toList())));
         var holidaysByDate = holidays.findByHolidayDateIn(anchors.stream().map(ShiftAssignment::getAssignmentDate)
                 .distinct().toList()).stream().map(Holiday::getHolidayDate).collect(Collectors.toSet());
         var totalsByDay = shifts.stream().collect(Collectors.toMap(AttendanceHistoryService::dayKey,
-                shift -> DailyAttendanceCalculator.shift(shift, scansByShift.getOrDefault(shift.getId(), List.of()),
-                        attendanceClock.getZone(), holidaysByDate.contains(shift.getAssignmentDate())),
+                shift -> {
+                    var override = effectiveTimes.get(shift.getId());
+                    var times = override == null ? scansByShift.getOrDefault(shift.getId(), List.of())
+                        : List.of(override.getCheckIn(), override.getCheckOut());
+                    return DailyAttendanceCalculator.shift(shift, times, attendanceClock.getZone(),
+                        holidaysByDate.contains(shift.getAssignmentDate()));
+                },
                 DailyAttendanceCalculator.Totals::plus));
         return anchors.stream().collect(Collectors.toMap(ShiftAssignment::getId, anchor -> {
             var totals = totalsByDay.get(dayKey(anchor));

@@ -33,6 +33,7 @@ public enum ErrorCode {
     ASSIGNMENT_FROZEN(1021, "Assignment scan window has opened", HttpStatus.CONFLICT),
     ASSIGNMENT_CANCELLED(1022, "Assignment is cancelled", HttpStatus.CONFLICT),
     HOLIDAY_FROZEN(1023, "Holiday is today or in the past", HttpStatus.CONFLICT),
+    CORRECTION_CONFLICT(1024, "Correction conflicts with the assignment or a prior decision", HttpStatus.CONFLICT),
     ATTENDANCE_WRITE_DISABLED(1031, "Attendance writes are disabled", HttpStatus.FORBIDDEN);
 
     private final int code;

@@ -150,7 +150,10 @@ public class SecurityConfig {
                             "/api/kiosk/attendance/result/{requestId}").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/kiosk/attendance", "/api/kiosk/attendance/scan").permitAll()
                         .requestMatchers("/api/admin/devices", "/api/admin/devices/**",
-                            "/api/admin/attendance/**").hasRole("Admin")
+                            "/api/admin/attendance/**", "/api/admin/users/**").hasRole("Admin")
+                        .requestMatchers("/api/manager/attendance/**").hasRole("Manager")
+                        .requestMatchers("/api/attendance/me/corrections", "/api/attendance/me/corrections/**",
+                            "/api/attendance/me/assignments").hasRole("Employee")
                         .requestMatchers("/api/employees", "/api/employees/**").hasRole("Admin")
                         .requestMatchers("/api/departments", "/api/departments/**").hasRole("Admin")
                         .requestMatchers("/api/admin/shifts", "/api/admin/shifts/{id}",

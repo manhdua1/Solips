@@ -4,6 +4,7 @@ import com.pandora.coreservice.entity.Employee;
 import com.pandora.coreservice.entity.Holiday;
 import com.pandora.coreservice.entity.ShiftAssignment;
 import com.pandora.coreservice.exception.AppException;
+import com.pandora.coreservice.repo.AttendanceCorrectionDecisionRepository;
 import com.pandora.coreservice.repo.AttendanceLogRepository;
 import com.pandora.coreservice.repo.HolidayRepository;
 import com.pandora.coreservice.repo.ShiftAssignmentRepository;
@@ -16,6 +17,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static com.pandora.coreservice.entity.AssignmentStatus.ASSIGNED;
+import static com.pandora.coreservice.entity.AttendanceCorrectionDecision.Outcome.APPROVED;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -27,8 +29,10 @@ class AttendanceHistoryServiceTest {
     private final ShiftAssignmentRepository assignments = mock(ShiftAssignmentRepository.class);
     private final AttendanceLogRepository logs = mock(AttendanceLogRepository.class);
     private final HolidayRepository holidays = mock(HolidayRepository.class);
+        private final AttendanceAccountService accounts = mock(AttendanceAccountService.class);
+        private final AttendanceCorrectionDecisionRepository decisions = mock(AttendanceCorrectionDecisionRepository.class);
     private final AttendanceHistoryService history = new AttendanceHistoryService(assignments, logs, holidays,
-            Clock.fixed(NOW, ZONE));
+            Clock.fixed(NOW, ZONE), accounts, decisions);
 
     @Test
     void usesFirstAndLastValidScansAndInclusiveGrace() {
@@ -79,6 +83,37 @@ class AttendanceHistoryServiceTest {
         assertThrows(AppException.class, () -> history.daily(0, 20, null, null, DATE, DATE.minusDays(1)));
         assertThrows(AppException.class, () -> history.logs(0, 20, null, null, null, NOW, NOW.minusSeconds(1)));
         verifyNoInteractions(assignments, logs);
+    }
+
+    @Test
+    void ownHistoryUsesLinkedEmployeeAndOnlyApprovedTimesReplaceRawScans() {
+        var userId = UUID.randomUUID();
+        var employee = new Employee();
+        employee.setId(UUID.randomUUID());
+        var shift = shift(employee, 8, 12);
+        var ids = List.of(shift.getId());
+        when(accounts.requireEmployee(userId, null, false)).thenReturn(employee);
+        when(assignments.findDailyAnchors(eq(ASSIGNED), eq(DATE.plusDays(1)), eq(NOW), eq(employee.getId()),
+                isNull(), isNull(), any())).thenReturn(new PageImpl<>(List.of(shift)));
+        when(assignments.findDailyShifts(ids, ASSIGNED)).thenReturn(List.of(shift));
+        when(logs.findScanTimes(ids)).thenReturn(List.of(scan(shift, "2026-11-24T08:30:00")));
+        var original = history.ownDaily(userId, 0, 20, null, null, null).getContent().getFirst();
+        assertTrue(original.missingOut());
+        assertEquals(30, original.lateMinutes());
+
+        when(decisions.findEffectiveTimes(ids, APPROVED)).thenReturn(List.of(
+                new AttendanceCorrectionDecisionRepository.EffectiveTimes() {
+                    public UUID getAssignmentId() { return shift.getId(); }
+                    public Instant getCheckIn() { return at("2026-11-24T09:00:00"); }
+                    public Instant getCheckOut() { return at("2026-11-24T12:00:00"); }
+                }));
+        var effective = history.ownDaily(userId, 0, 20, null, null, null).getContent().getFirst();
+        assertEquals(180, effective.workedMinutes());
+        assertEquals(60, effective.lateMinutes());
+        assertFalse(effective.missingOut());
+        verify(decisions, times(2)).findEffectiveTimes(ids, APPROVED);
+        verify(logs, times(2)).findScanTimes(ids);
+        verifyNoMoreInteractions(logs);
     }
 
     private static ShiftAssignment shift(Employee employee, int start, int end) {
