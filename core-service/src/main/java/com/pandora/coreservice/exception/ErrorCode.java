@@ -28,7 +28,11 @@ public enum ErrorCode {
     ILLUMINATION_POOR(1016, "Lighting is too dark or overexposed", HttpStatus.UNPROCESSABLE_ENTITY),
     UPSTREAM_FACE_SERVICE_ERROR(1018, "Face service upstream error", HttpStatus.BAD_GATEWAY),
     FACE_SERVICE_UNAVAILABLE(1019, "Face service is unavailable", HttpStatus.SERVICE_UNAVAILABLE),
-    FACE_SERVICE_TIMEOUT(1020, "Face service request timed out", HttpStatus.GATEWAY_TIMEOUT);
+    FACE_SERVICE_TIMEOUT(1020, "Face service request timed out", HttpStatus.GATEWAY_TIMEOUT),
+
+    ASSIGNMENT_FROZEN(1021, "Assignment scan window has opened", HttpStatus.CONFLICT),
+    ASSIGNMENT_CANCELLED(1022, "Assignment is cancelled", HttpStatus.CONFLICT),
+    HOLIDAY_FROZEN(1023, "Holiday is today or in the past", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

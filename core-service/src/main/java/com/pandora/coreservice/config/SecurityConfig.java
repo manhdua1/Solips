@@ -142,6 +142,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/kiosk/recognize").permitAll()
                         .requestMatchers("/api/employees", "/api/employees/**").hasRole("Admin")
                         .requestMatchers("/api/departments", "/api/departments/**").hasRole("Admin")
+                        .requestMatchers("/api/admin/shifts", "/api/admin/shifts/{id}",
+                            "/api/admin/assignments", "/api/admin/assignments/{id}",
+                            "/api/admin/holidays", "/api/admin/holidays/{id}").hasRole("Admin")
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2
