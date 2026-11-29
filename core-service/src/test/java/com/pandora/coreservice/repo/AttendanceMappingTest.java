@@ -3,6 +3,8 @@ package com.pandora.coreservice.repo;
 import com.pandora.coreservice.entity.Department;
 import com.pandora.coreservice.entity.Employee;
 import com.pandora.coreservice.entity.Holiday;
+import com.pandora.coreservice.entity.AttendanceLog;
+import com.pandora.coreservice.entity.KioskDevice;
 import com.pandora.coreservice.entity.Shift;
 import com.pandora.coreservice.entity.ShiftAssignment;
 import org.hibernate.boot.MetadataSources;
@@ -31,6 +33,8 @@ class AttendanceMappingTest {
                     .addAnnotatedClass(Shift.class)
                     .addAnnotatedClass(ShiftAssignment.class)
                     .addAnnotatedClass(Holiday.class)
+                    .addAnnotatedClass(AttendanceLog.class)
+                    .addAnnotatedClass(KioskDevice.class)
                     .addAnnotatedClass(Employee.class)
                     .addAnnotatedClass(Department.class)
                     .buildMetadata();
@@ -44,6 +48,14 @@ class AttendanceMappingTest {
                         com.pandora.coreservice.entity.ShiftType.class, Instant.class, Instant.class, UUID.class)
                         .getAnnotation(Query.class).value();
                 assertEquals(7, session.createQuery(conflicts, Long.class).getParameters().size());
+                for (var repository : new Class<?>[]{ShiftAssignmentRepository.class, AttendanceLogRepository.class}) {
+                    for (var method : repository.getDeclaredMethods()) {
+                        var query = method.getAnnotation(Query.class);
+                        if (query != null) {
+                            assertDoesNotThrow(() -> session.createQuery(query.value(), Object.class), method.getName());
+                        }
+                    }
+                }
                 var table = metadata.getEntityBinding(Holiday.class.getName()).getTable();
                 var dateKey = table.getUniqueKeys().get("uk_holiday_date");
                 assertNotNull(dateKey);

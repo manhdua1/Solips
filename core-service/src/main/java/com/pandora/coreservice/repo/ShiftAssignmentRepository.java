@@ -12,6 +12,8 @@ import org.springframework.data.jpa.repository.Query;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,4 +38,31 @@ public interface ShiftAssignmentRepository extends JpaRepository<ShiftAssignment
             """)
     long countConflicts(UUID employeeId, AssignmentStatus status, LocalDate date, ShiftType period,
                         Instant start, Instant end, UUID excludedId);
+
+                // A closed day is represented by its earliest assigned shift, whose ID remains stable after the window opens.
+                String DAILY_ANCHOR = """
+                                                from ShiftAssignment a
+                                                where a.status = :status and a.assignmentDate < :today
+                                                        and not exists (select 1 from ShiftAssignment b
+                                                                where b.employee.id = a.employee.id and b.assignmentDate = a.assignmentDate and b.status = :status
+                                                                        and (b.windowStartUtc < a.windowStartUtc or b.windowEndUtc >= :now))
+                                                """;
+
+                @Query("select a " + DAILY_ANCHOR + """
+                                                        and (:employeeId is null or a.employee.id = :employeeId)
+                                                        and (:fromDate is null or a.assignmentDate >= :fromDate)
+                                                        and (:toDate is null or a.assignmentDate <= :toDate)
+                                                """)
+                Page<ShiftAssignment> findDailyAnchors(AssignmentStatus status, LocalDate today, Instant now, UUID employeeId,
+                                                                                                                                                                         LocalDate fromDate, LocalDate toDate, Pageable pageable);
+
+                @Query("select a " + DAILY_ANCHOR + " and a.id = :id")
+                Optional<ShiftAssignment> findDailyAnchor(AssignmentStatus status, LocalDate today, Instant now, UUID id);
+
+                @Query("""
+                                                select b from ShiftAssignment b, ShiftAssignment a
+                                                where a.id in :anchors and b.employee.id = a.employee.id and b.assignmentDate = a.assignmentDate
+                                                        and b.status = :status
+                                                """)
+                List<ShiftAssignment> findDailyShifts(Collection<UUID> anchors, AssignmentStatus status);
 }

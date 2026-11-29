@@ -1,5 +1,6 @@
 package com.pandora.coreservice.config;
 
+import com.pandora.coreservice.dto.DeviceDto;
 import com.pandora.coreservice.security.JwtAccessDeniedHandler;
 import com.pandora.coreservice.security.JwtAuthenticationEntryPoint;
 import org.springframework.beans.factory.ObjectProvider;
@@ -121,6 +122,10 @@ public class SecurityConfig {
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        CorsConfiguration kioskConfiguration = new CorsConfiguration(configuration);
+        kioskConfiguration.setAllowedHeaders(List.of("Content-Type", "Accept", DeviceDto.KEY_HEADER));
+        source.registerCorsConfiguration("/api/kiosk/attendance", kioskConfiguration);
+        source.registerCorsConfiguration("/api/kiosk/attendance/**", kioskConfiguration);
         source.registerCorsConfiguration("/api/**", configuration);
         return source;
     }
@@ -140,6 +145,12 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/kiosk/recognize").permitAll()
+                        // Only these handlers authenticate with a kiosk key rather than a user JWT.
+                        .requestMatchers(HttpMethod.GET, "/api/kiosk/attendance/status",
+                            "/api/kiosk/attendance/result/{requestId}").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/kiosk/attendance", "/api/kiosk/attendance/scan").permitAll()
+                        .requestMatchers("/api/admin/devices", "/api/admin/devices/**",
+                            "/api/admin/attendance/**").hasRole("Admin")
                         .requestMatchers("/api/employees", "/api/employees/**").hasRole("Admin")
                         .requestMatchers("/api/departments", "/api/departments/**").hasRole("Admin")
                         .requestMatchers("/api/admin/shifts", "/api/admin/shifts/{id}",

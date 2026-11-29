@@ -1,0 +1,107 @@
+package com.pandora.coreservice.service;
+
+import com.pandora.coreservice.entity.Employee;
+import com.pandora.coreservice.entity.Holiday;
+import com.pandora.coreservice.entity.ShiftAssignment;
+import com.pandora.coreservice.exception.AppException;
+import com.pandora.coreservice.repo.AttendanceLogRepository;
+import com.pandora.coreservice.repo.HolidayRepository;
+import com.pandora.coreservice.repo.ShiftAssignmentRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.PageImpl;
+
+import java.time.*;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static com.pandora.coreservice.entity.AssignmentStatus.ASSIGNED;
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+class AttendanceHistoryServiceTest {
+    private static final ZoneId ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final LocalDate DATE = LocalDate.of(2026, 11, 24);
+    private static final Instant NOW = at("2026-11-25T00:00:00");
+    private final ShiftAssignmentRepository assignments = mock(ShiftAssignmentRepository.class);
+    private final AttendanceLogRepository logs = mock(AttendanceLogRepository.class);
+    private final HolidayRepository holidays = mock(HolidayRepository.class);
+    private final AttendanceHistoryService history = new AttendanceHistoryService(assignments, logs, holidays,
+            Clock.fixed(NOW, ZONE));
+
+    @Test
+    void usesFirstAndLastValidScansAndInclusiveGrace() {
+        var shift = shift(new Employee(), 8, 12);
+        var totals = DailyAttendanceCalculator.shift(shift, List.of(at("2026-11-24T11:50:00"),
+                at("2026-11-24T06:59:59"), at("2026-11-24T08:05:00"), at("2026-11-24T09:00:00"),
+                at("2026-11-24T13:00:01")), ZONE, false);
+        assertEquals(new DailyAttendanceCalculator.Totals(225, 0, 10, 0, false), totals);
+    }
+
+    @Test
+    void flagsSingleScanAndNeverCountsUnassignedTime() {
+        var shift = shift(new Employee(), 8, 12);
+        assertEquals(new DailyAttendanceCalculator.Totals(0, 6, 0, 0, true), DailyAttendanceCalculator.shift(
+                shift, List.of(at("2026-11-24T08:06:00")), ZONE, false));
+        assertEquals(new DailyAttendanceCalculator.Totals(0, 0, 0, 1, false),
+                DailyAttendanceCalculator.shift(shift, List.of(), ZONE, false));
+    }
+
+    @Test
+    void aggregatesBothShiftsAndHolidayWaivesOnlyAbsence() {
+        Employee employee = new Employee();
+        employee.setId(UUID.randomUUID());
+        var morning = shift(employee, 8, 12);
+        var afternoon = shift(employee, 14, 18);
+        when(assignments.findDailyAnchors(eq(ASSIGNED), eq(DATE.plusDays(1)), eq(NOW), eq(employee.getId()),
+                eq(DATE), eq(DATE), any())).thenReturn(new PageImpl<>(List.of(morning)));
+        when(assignments.findDailyAnchor(ASSIGNED, DATE.plusDays(1), NOW, morning.getId()))
+                .thenReturn(Optional.of(morning));
+        when(assignments.findDailyShifts(List.of(morning.getId()), ASSIGNED)).thenReturn(List.of(morning, afternoon));
+        when(logs.findScanTimes(List.of(morning.getId(), afternoon.getId()))).thenReturn(List.of(
+                scan(morning, "2026-11-24T08:00:00"), scan(morning, "2026-11-24T12:00:00")));
+        var day = history.daily(0, 20, employee.getId(), DATE, DATE.plusDays(1), DATE.minusDays(1)).getContent().getFirst();
+        assertEquals(morning.getId(), day.id());
+        assertEquals(240, day.workedMinutes());
+        assertEquals(1, day.absentCount());
+        Holiday holiday = new Holiday();
+        holiday.setHolidayDate(DATE);
+        when(holidays.findByHolidayDateIn(List.of(DATE))).thenReturn(List.of(holiday));
+        var holidayDay = history.daily(morning.getId());
+        assertEquals(0, holidayDay.absentCount());
+        assertEquals(240, holidayDay.workedMinutes());
+        assertTrue(holidayDay.holiday());
+    }
+
+    @Test
+    void rejectsReversedRangesBeforeQuerying() {
+        assertThrows(AppException.class, () -> history.daily(0, 20, null, null, DATE, DATE.minusDays(1)));
+        assertThrows(AppException.class, () -> history.logs(0, 20, null, null, null, NOW, NOW.minusSeconds(1)));
+        verifyNoInteractions(assignments, logs);
+    }
+
+    private static ShiftAssignment shift(Employee employee, int start, int end) {
+        var shift = new ShiftAssignment();
+        shift.setId(UUID.randomUUID());
+        shift.setEmployee(employee);
+        shift.setAssignmentDate(DATE);
+        shift.setSnapshotStartTime(LocalTime.of(start, 0));
+        shift.setSnapshotEndTime(LocalTime.of(end, 0));
+        shift.setSnapshotGraceSeconds(300);
+        shift.setWindowStartUtc(DATE.atTime(start - 1, 0).atZone(ZONE).toInstant());
+        shift.setWindowEndUtc(DATE.atTime(end + 1, 0).atZone(ZONE).toInstant());
+        return shift;
+    }
+
+    private static AttendanceLogRepository.ScanTimeSource scan(ShiftAssignment shift, String time) {
+        return new AttendanceLogRepository.ScanTimeSource() {
+            public UUID getAssignmentId() { return shift.getId(); }
+            public Instant getScanTime() { return at(time); }
+        };
+    }
+
+    private static Instant at(String local) {
+        return LocalDateTime.parse(local).atZone(ZONE).toInstant();
+    }
+}

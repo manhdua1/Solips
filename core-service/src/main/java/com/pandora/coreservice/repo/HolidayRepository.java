@@ -8,6 +8,8 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -16,4 +18,6 @@ public interface HolidayRepository extends JpaRepository<Holiday, UUID> {
     Optional<Holiday> findForUpdateById(UUID id);
 
     Page<Holiday> findByHolidayDateBetween(LocalDate from, LocalDate to, Pageable pageable);
+
+    List<Holiday> findByHolidayDateIn(Collection<LocalDate> dates);
 }
