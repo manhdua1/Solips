@@ -1,0 +1,19 @@
+.attendance-panel { display: grid; gap: 1rem; margin-block: 1.25rem; min-width: 0; }
+.attendance-panel > h2, .attendance-panel p { margin-block: 0; }
+.attendance-panel h2, .attendance-panel h3 { text-wrap: balance; }
+.attendance-panel p { text-wrap: pretty; }
+.attendance-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.attendance-form textarea, .attendance-form input, .attendance-form select { width: 100%; }
+.attendance-form textarea { background: var(--paper-light, #fff); color: inherit; font: inherit; border: 1px solid var(--line, #adb6ad); border-radius: 6px; padding: .65rem; }
+.attendance-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem 1rem; margin-block-end: .75rem; }
+.attendance-panel details { border-block-end: 1px solid var(--line, #adb6ad); padding-block: .75rem; }
+.attendance-panel summary { cursor: pointer; min-height: 2rem; }
+.attendance-panel details > form { margin-block: .75rem; }
+.attendance-panel .table-scroll, .attendance-totals { font-variant-numeric: tabular-nums; }
+.attendance-totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr)); gap: .75rem 1rem; margin: 0; }
+.attendance-totals > div { padding: .75rem 0; border-block-start: 1px solid var(--line, #adb6ad); }
+.attendance-totals dd { margin: .25rem 0 0; font-weight: 650; font-size: 1.35rem; }
+.attendance-actions { display: flex; flex-wrap: wrap; gap: .65rem; align-items: start; }
+.attendance-key { overflow-wrap: anywhere; }
+.attendance-panel :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.kiosk-attendance { width: 100%; text-align: start; }

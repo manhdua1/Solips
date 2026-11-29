@@ -4,6 +4,8 @@ import { createClient, errorMessage } from './api.ts'
 import type { Client, Department, Employee, EmployeeStatus, FaceStatus, Page, Resource } from './api.ts'
 import type { Session } from './session.ts'
 import FaceManager from './FaceManager.tsx'
+import AttendanceReports from './AttendanceReports.tsx'
+import AttendanceSetup from './AttendanceSetup.tsx'
 import './admin.css'
 
 const names = { employees: 'Nhân viên', departments: 'Phòng ban' }
@@ -131,10 +133,15 @@ function ResourcePage({ kind, client, changed, revision }: { kind: Resource; cli
 }
 
 export default function Admin({ session, username, logout, onOpenKiosk }: { session: Session; username: string; logout: (notice?: string) => void; onOpenKiosk?: () => void }) {
-  const [active, setActive] = useState<'dashboard' | Resource>('dashboard')
+  const navigation = { dashboard: 'Chấm công theo ngày', month: 'Báo cáo tháng', setup: 'Thiết lập chấm công', ...names }
+  const [active, setActive] = useState<keyof typeof navigation>('dashboard')
   const [revision, setRevision] = useState(0)
   const client = useMemo(() => createClient(session, logout), [session, logout])
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { heading.current?.focus() }, [active])
-  return <div className="admin-shell"><a className="skip-link" href="#admin-main">Đến nội dung chính</a><aside className="admin-sidebar"><a className="brand" href="#admin-main">solips<span className="brand-dot">.</span></a><p className="sidebar-description">Quản trị hệ thống</p><nav aria-label="Điều hướng quản trị">{(['dashboard', 'employees', 'departments'] as const).map((item) => <button key={item} type="button" aria-current={active === item ? 'page' : undefined} onClick={() => setActive(item)}>{item === 'dashboard' ? 'Dashboard' : names[item]}</button>)}{onOpenKiosk && <button type="button" className="kiosk-nav-btn" onClick={onOpenKiosk}>Máy chấm công</button>}</nav><div className="admin-account"><span>{username}</span><small>Admin</small><button type="button" onClick={() => logout()}>Đăng xuất</button></div></aside><main id="admin-main" className="admin-main"><header className="admin-header"><h1 ref={heading} tabIndex={-1}>{active === 'dashboard' ? 'Dashboard' : names[active]}</h1><span>Solips / Quản trị</span></header>{active !== 'dashboard' && <ResourcePage key={active} kind={active} client={client} revision={revision} changed={() => setRevision((value) => value + 1)} />}</main></div>
+  return <div className="admin-shell"><a className="skip-link" href="#admin-main">Đến nội dung chính</a><aside className="admin-sidebar"><a className="brand" href="#admin-main">solips<span className="brand-dot">.</span></a><p className="sidebar-description">Quản trị hệ thống</p><nav aria-label="Điều hướng quản trị">{(Object.keys(navigation) as (keyof typeof navigation)[]).map((item) => <button key={item} type="button" aria-current={active === item ? 'page' : undefined} onClick={() => setActive(item)}>{navigation[item]}</button>)}{onOpenKiosk && <button type="button" className="kiosk-nav-btn" onClick={onOpenKiosk}>Máy chấm công</button>}</nav><div className="admin-account"><span>{username}</span><small>Admin</small><button type="button" onClick={() => logout()}>Đăng xuất</button></div></aside><main id="admin-main" className="admin-main"><header className="admin-header"><h1 ref={heading} tabIndex={-1}>{navigation[active]}</h1><span>Solips / Quản trị</span></header>
+    {(active === 'dashboard' || active === 'month') && <AttendanceReports key={active} client={client} mode={active === 'dashboard' ? 'day' : 'month'} />}
+    {active === 'setup' && <AttendanceSetup client={client} />}
+    {(active === 'employees' || active === 'departments') && <ResourcePage key={active} kind={active} client={client} revision={revision} changed={() => setRevision((value) => value + 1)} />}
+  </main></div>
 }

@@ -3,17 +3,18 @@ import './kiosk.css'
 import { KioskError, recognizeKiosk } from './kiosk-api.ts'
 import type { KioskReason, KioskResult } from './kiosk-api.ts'
 import { captureKioskFrame, startKioskRecognitionLoop } from './kiosk-recognition-loop.ts'
+import KioskAttendance from './KioskAttendance.tsx'
 
 const recognitionMessages: Record<KioskReason, string> = {
-  MATCHED: 'Chấm công thành công (demo)',
+  MATCHED: 'Nhận diện khớp (demo, không ghi nhận chấm công)',
   NO_FACE: 'Đang chờ khuôn mặt…',
   MULTIPLE_FACES: 'Chỉ để một người trong khung hình.',
   FACE_TOO_SMALL: 'Hãy đến gần camera hơn.',
   IMAGE_BLURRY: 'Ảnh bị mờ. Giữ yên và kiểm tra ống kính.',
   ILLUMINATION_POOR: 'Điều chỉnh ánh sáng đều trên mặt, tránh ngược sáng.',
   NO_ENROLLED_SAMPLES: 'Chưa có mẫu khuôn mặt đã đăng ký. Nhờ quản trị viên kiểm tra rồi thử lại.',
-  UNKNOWN: 'Chấm công không thành công (demo): chưa nhận diện được.',
-  AMBIGUOUS: 'Chấm công không thành công (demo): kết quả chưa rõ ràng.',
+  UNKNOWN: 'Chưa nhận diện được khuôn mặt (demo).',
+  AMBIGUOUS: 'Kết quả nhận diện chưa rõ ràng (demo).',
 }
 
 export interface KioskProps {
@@ -319,12 +320,12 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             type="button"
             className="kiosk-action-btn kiosk-action-btn--primary"
             onClick={exitKiosk}
-            aria-label={authenticated ? 'Quay lại trang quản trị' : 'Đăng nhập quản trị'}
+            aria-label={authenticated ? 'Quay lại trang làm việc' : 'Đăng nhập'}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M10 17l5-5-5-5M15 12H3" />
             </svg>
-            <span className="action-text">{authenticated ? 'Về Quản trị' : 'Quản trị / Đăng nhập'}</span>
+            <span className="action-text">{authenticated ? 'Về trang làm việc' : 'Đăng nhập'}</span>
           </button>
         </div>
       </header>
@@ -550,6 +551,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             </div>
           </div>
         </section>
+        <KioskAttendance />
       </main>
 
       {/* Kiosk Footer */}

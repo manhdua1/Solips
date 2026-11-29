@@ -59,12 +59,12 @@ export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : 'Không thể hoàn tất yêu cầu. Vui lòng thử lại.'
 }
 export function createClient(session: Session, onUnauthorized: (notice: string) => void) {
-  async function request(path: string, method: string, signal?: AbortSignal, body?: unknown, noResult = false, timeout = 15000): Promise<unknown> {
+  async function request(path: string, method: string, signal?: AbortSignal, body?: unknown, noResult = false, timeout = 15000, media?: string): Promise<unknown> {
     signal?.throwIfAborted()
     if (Date.now() >= session.expiresAt) { onUnauthorized(expiredNotice); throw new ApiError(expiredNotice, 401) }
     let response: Response
     try {
-      response = await fetch(`/api/${path}`, { method, credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json', Authorization: `Bearer ${session.accessToken}`, ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) })
+      response = await fetch(`/api/${path}`, { method, credentials: 'omit', cache: 'no-store', headers: { Accept: media ?? 'application/json', Authorization: `Bearer ${session.accessToken}`, ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) })
     } catch (error) {
       signal?.throwIfAborted()
       throw new ApiError(error instanceof DOMException && error.name === 'TimeoutError' ? 'Yêu cầu quá thời gian. Vui lòng thử lại.' : 'Không thể kết nối đến hệ thống. Vui lòng thử lại.')
@@ -76,8 +76,15 @@ export function createClient(session: Session, onUnauthorized: (notice: string) 
       let failure: unknown
       try { failure = await response.json() } catch { /* Use sanitized HTTP fallback. */ }
       if (record(failure) && typeof failure.code === 'number' && faceErrors[failure.code]) throw new ApiError(faceErrors[failure.code], response.status, failure.code)
-      const messages: Record<number, string> = { 400: 'Dữ liệu không hợp lệ. Vui lòng kiểm tra các trường.', 404: 'Bản ghi không còn tồn tại. Hãy tải lại danh sách.', 409: 'Dữ liệu bị trùng hoặc vừa thay đổi. Hãy kiểm tra và thử lại.', 429: 'Có quá nhiều yêu cầu. Vui lòng thử lại sau.' }
+      const messages: Record<number, string> = { 400: 'Dữ liệu không hợp lệ. Vui lòng kiểm tra các trường.', 404: 'Bản ghi không còn tồn tại. Hãy tải lại danh sách.', 409: 'Dữ liệu bị trùng hoặc vừa thay đổi. Hãy kiểm tra và thử lại.', 422: 'Báo cáo vượt giới hạn 10.000 dòng. Hãy lọc theo nhân viên.', 429: 'Có quá nhiều yêu cầu. Vui lòng thử lại sau.' }
       throw new ApiError(messages[response.status] ?? 'Không thể hoàn tất yêu cầu. Vui lòng thử lại.', response.status)
+    }
+    if (response.status === 204 && noResult) return
+    if (media) {
+      if (response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== media) throw invalid()
+      const file = await response.blob()
+      signal?.throwIfAborted()
+      return file
     }
     let data: unknown
     try { data = await response.json() } catch { throw invalid() }
@@ -91,6 +98,12 @@ export function createClient(session: Session, onUnauthorized: (notice: string) 
   }
   const facePath = (id: string) => `employees/${encodeURIComponent(id)}/face`
   return {
+    async attendance<T>(path: string, method = 'GET', signal?: AbortSignal, body?: unknown, noResult = false) {
+      return await request(path, method, signal, body, noResult) as T
+    },
+    async attendanceFile(path: string, media: string, signal?: AbortSignal) {
+      return await request(path, 'GET', signal, undefined, false, 45000, media) as Blob
+    },
     async faceStatus(id: string, signal?: AbortSignal) { return faceStatus(await request(facePath(id), 'GET', signal), id) },
     async faceQuality(id: string, image: Blob, signal?: AbortSignal) {
       if (image.type !== 'image/jpeg' || !image.size || image.size > 2 * 1024 * 1024) throw new ApiError('Cần ảnh JPEG tối đa 2 MiB.', 400)
