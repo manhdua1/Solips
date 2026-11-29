@@ -34,6 +34,10 @@ public enum ErrorCode {
     ASSIGNMENT_CANCELLED(1022, "Assignment is cancelled", HttpStatus.CONFLICT),
     HOLIDAY_FROZEN(1023, "Holiday is today or in the past", HttpStatus.CONFLICT),
     CORRECTION_CONFLICT(1024, "Correction conflicts with the assignment or a prior decision", HttpStatus.CONFLICT),
+    PIN_REJECTED(1025, "Invalid employee code or PIN", HttpStatus.FORBIDDEN),
+    PIN_ATTEMPT_LIMIT(1026, "PIN attempt limit reached; try again later", HttpStatus.TOO_MANY_REQUESTS),
+    PIN_DISABLED(1027, "PIN fallback is disabled", HttpStatus.FORBIDDEN),
+    REPORT_TOO_LARGE(1028, "Report exceeds row limit; filter by employee", HttpStatus.UNPROCESSABLE_ENTITY),
     ATTENDANCE_WRITE_DISABLED(1031, "Attendance writes are disabled", HttpStatus.FORBIDDEN);
 
     private final int code;

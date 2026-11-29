@@ -13,11 +13,14 @@ import com.pandora.coreservice.repo.HolidayRepository;
 import com.pandora.coreservice.repo.ShiftAssignmentRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Sort;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -62,6 +65,22 @@ public class AttendanceHistoryService {
         var anchor = assignments.findDailyAnchor(ASSIGNED, today(now), now, id)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND));
         return aggregate(List.of(anchor), now).get(id);
+    }
+
+    List<AttendanceDto.Daily> reportRows(UUID employeeId, LocalDate fromDate, LocalDate toDate, int limit) {
+        var now = attendanceClock.instant();
+        var anchors = assignments.findDailyAnchors(ASSIGNED, today(now), now, employeeId, fromDate, toDate,
+                PageRequest.of(0, limit + 1, Sort.by("assignmentDate", "employeeCode", "id"))).getContent();
+        if (anchors.size() > limit) {
+            throw new AppException(ErrorCode.REPORT_TOO_LARGE);
+        }
+        var rows = new ArrayList<AttendanceDto.Daily>(anchors.size());
+        for (int start = 0; start < anchors.size(); start += 200) {
+            var batch = anchors.subList(start, Math.min(start + 200, anchors.size()));
+            var byId = aggregate(batch, now);
+            batch.forEach(anchor -> rows.add(byId.get(anchor.getId())));
+        }
+        return List.copyOf(rows);
     }
 
     public PageResponse<AttendanceDto.Log> logs(int page, int size, UUID employeeId, UUID deviceId,

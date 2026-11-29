@@ -19,12 +19,14 @@ public interface AttendanceCorrectionRepository extends Repository<AttendanceCor
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<AttendanceCorrection> findForUpdateById(UUID id);
 
+    Optional<AttendanceCorrection> findByIdAndSubmittedDeviceId(UUID id, UUID deviceId);
+
     Page<AttendanceCorrection> findByAssignmentEmployeeId(UUID employeeId, Pageable pageable);
 
     @Query("""
             select c from AttendanceCorrection c join c.assignment.employee e join e.department d
             where d.manager.id = :managerId and d.deletedAt is null and e.deletedAt is null
-                and e.id <> :managerId and c.submittedBy <> :userId
+                and e.id <> :managerId and (c.submittedBy is null or c.submittedBy <> :userId)
             """)
     Page<AttendanceCorrection> findManaged(UUID managerId, UUID userId, Pageable pageable);
 

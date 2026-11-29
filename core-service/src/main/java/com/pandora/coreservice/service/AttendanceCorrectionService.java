@@ -5,6 +5,7 @@ import com.pandora.coreservice.dto.PageResponse;
 import com.pandora.coreservice.entity.AttendanceCorrection;
 import com.pandora.coreservice.entity.AttendanceCorrectionDecision;
 import com.pandora.coreservice.entity.Role;
+import com.pandora.coreservice.entity.ShiftAssignment;
 import com.pandora.coreservice.exception.AppException;
 import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.repo.AttendanceCorrectionDecisionRepository;
@@ -18,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 import java.util.function.Function;
@@ -66,20 +68,24 @@ public class AttendanceCorrectionService {
                 .filter(row -> employee.getId().equals(row.getEmployee().getId()))
                 .orElseThrow(AttendanceCorrectionService::notFound);
         var now = attendanceClock.instant();
+        validateProposal(corrections, assignment, now, request.checkIn(), request.checkOut());
+        return view(corrections.save(new AttendanceCorrection(assignment, userId, now.truncatedTo(ChronoUnit.MICROS),
+            request.checkIn(), request.checkOut(), request.reason().strip())), null);
+        }
+
+        // Both submitters hold the assignment write lock before checking for blocking corrections.
+        static void validateProposal(AttendanceCorrectionRepository corrections, ShiftAssignment assignment,
+                                     Instant now, Instant checkIn, Instant checkOut) {
         if (assignment.getStatus() != ASSIGNED || !now.isAfter(assignment.getWindowEndUtc())) {
             throw conflict();
         }
-        var in = request.checkIn().truncatedTo(ChronoUnit.MICROS);
-        var out = request.checkOut().truncatedTo(ChronoUnit.MICROS);
-        if (!request.checkIn().equals(in) || !request.checkOut().equals(out) || !in.isBefore(out)
-                || in.isBefore(assignment.getWindowStartUtc()) || out.isAfter(assignment.getWindowEndUtc())) {
+        if (checkIn.getNano() % 1000 != 0 || checkOut.getNano() % 1000 != 0 || !checkIn.isBefore(checkOut)
+            || checkIn.isBefore(assignment.getWindowStartUtc()) || checkOut.isAfter(assignment.getWindowEndUtc())) {
             throw new AppException(ErrorCode.INVALID_REQUEST);
         }
         if (!corrections.findBlocking(assignment.getId(), APPROVED).isEmpty()) {
             throw conflict();
         }
-        return view(corrections.save(new AttendanceCorrection(assignment, userId, now.truncatedTo(ChronoUnit.MICROS),
-                in, out, request.reason().strip())), null);
     }
 
     @Transactional
@@ -119,7 +125,8 @@ public class AttendanceCorrectionService {
         var assignment = row.getAssignment();
         return new CorrectionDto.Correction(row.getId(), assignment.getId(), assignment.getEmployee().getId(),
                 assignment.getAssignmentDate(), row.getCheckIn(), row.getCheckOut(), row.getReason(),
-                row.getSubmittedBy(), row.getSubmittedAt(), decision == null ? "PENDING" : decision.getOutcome().name(),
+                row.getSubmittedBy(), row.getSubmittedDevice() == null ? null : row.getSubmittedDevice().getId(),
+                row.getSubmittedAt(), decision == null ? "PENDING" : decision.getOutcome().name(),
                 decision == null ? null : new CorrectionDto.Decision(decision.getReviewedBy(), decision.getDepartmentId(),
                         decision.getReviewedAt(), decision.getReason()));
     }

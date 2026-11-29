@@ -147,8 +147,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/kiosk/recognize").permitAll()
                         // Only these handlers authenticate with a kiosk key rather than a user JWT.
                         .requestMatchers(HttpMethod.GET, "/api/kiosk/attendance/status",
-                            "/api/kiosk/attendance/result/{requestId}").permitAll()
-                        .requestMatchers(HttpMethod.POST, "/api/kiosk/attendance", "/api/kiosk/attendance/scan").permitAll()
+                            "/api/kiosk/attendance/result/{requestId}", "/api/kiosk/attendance/pin/result/{id}").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/kiosk/attendance", "/api/kiosk/attendance/scan",
+                            "/api/kiosk/attendance/pin").permitAll()
                         .requestMatchers("/api/admin/devices", "/api/admin/devices/**",
                             "/api/admin/attendance/**", "/api/admin/users/**").hasRole("Admin")
                         .requestMatchers("/api/manager/attendance/**").hasRole("Manager")

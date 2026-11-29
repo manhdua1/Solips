@@ -23,8 +23,12 @@ public class AttendanceCorrection {
     @JoinColumn(name = "assignment_id", nullable = false, updatable = false)
     private ShiftAssignment assignment;
 
-    @Column(nullable = false, updatable = false)
+    @Column(updatable = false)
     private UUID submittedBy;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "submitted_device_id", updatable = false)
+    private KioskDevice submittedDevice;
 
     @Column(nullable = false, updatable = false, columnDefinition = "datetime(6)")
     private Instant submittedAt;
@@ -46,5 +50,12 @@ public class AttendanceCorrection {
         this.checkIn = checkIn;
         this.checkOut = checkOut;
         this.reason = reason;
+    }
+
+    public static AttendanceCorrection fromKiosk(ShiftAssignment assignment, KioskDevice device, Instant submittedAt,
+                                                  Instant checkIn, Instant checkOut) {
+        var correction = new AttendanceCorrection(assignment, null, submittedAt, checkIn, checkOut, "Kiosk PIN fallback");
+        correction.submittedDevice = device;
+        return correction;
     }
 }

@@ -8,12 +8,15 @@ import org.springframework.data.repository.Repository;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface AttendanceCorrectionDecisionRepository extends Repository<AttendanceCorrectionDecision, UUID> {
     AttendanceCorrectionDecision save(AttendanceCorrectionDecision decision);
 
     boolean existsById(UUID id);
+
+    Optional<AttendanceCorrectionDecision> findById(UUID id);
 
     List<AttendanceCorrectionDecision> findByIdIn(Collection<UUID> ids);
 

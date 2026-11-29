@@ -21,7 +21,7 @@ public final class CorrectionDto {
                                      Instant windowStart, Instant windowEnd) {}
 
     public record Correction(UUID id, UUID assignmentId, UUID employeeId, LocalDate workDate, Instant checkIn,
-                             Instant checkOut, String reason, UUID submittedBy, Instant submittedAt,
+                             Instant checkOut, String reason, UUID submittedBy, UUID submittedDeviceId, Instant submittedAt,
                              String status, Decision decision) {}
 
     public record Decision(UUID reviewedBy, UUID departmentId, Instant reviewedAt, String reason) {}

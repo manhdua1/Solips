@@ -116,6 +116,35 @@ class AttendanceHistoryServiceTest {
         verifyNoMoreInteractions(logs);
     }
 
+    @Test
+    void reportsUseExactlyTheSameEffectiveRowsAndMonthBoundaries() {
+        var employee = new Employee();
+        employee.setId(UUID.randomUUID());
+        var shift = shift(employee, 8, 12);
+        shift.setEmployeeCode("001");
+        shift.setEmployeeName("Employee");
+        var ids = List.of(shift.getId());
+        var month = YearMonth.from(DATE);
+        for (var dates : List.of(List.of(DATE, DATE), List.of(month.atDay(1), month.atEndOfMonth()))) {
+            when(assignments.findDailyAnchors(eq(ASSIGNED), eq(DATE.plusDays(1)), eq(NOW), eq(employee.getId()),
+                    eq(dates.getFirst()), eq(dates.getLast()), any())).thenReturn(new PageImpl<>(List.of(shift)));
+        }
+        when(assignments.findDailyShifts(ids, ASSIGNED)).thenReturn(List.of(shift));
+        when(logs.findScanTimes(ids)).thenReturn(List.of(scan(shift, "2026-11-24T08:30:00")));
+        var reports = new AttendanceReportService(history);
+        assertEquals(1, reports.dashboard(DATE, employee.getId()).totals().missingOutDays());
+
+        var approved = mock(AttendanceCorrectionDecisionRepository.EffectiveTimes.class);
+        when(approved.getAssignmentId()).thenReturn(shift.getId());
+        when(approved.getCheckIn()).thenReturn(at("2026-11-24T09:00:00"));
+        when(approved.getCheckOut()).thenReturn(at("2026-11-24T12:00:00"));
+        when(decisions.findEffectiveTimes(ids, APPROVED)).thenReturn(List.of(approved));
+        var day = reports.dashboard(DATE, employee.getId());
+        var table = reports.month(month, employee.getId());
+        assertEquals(day.rows(), table.rows());
+        assertEquals(new AttendanceReportService.Totals(1, 180, 60, 0, 0, 0, 0), table.totals());
+    }
+
     private static ShiftAssignment shift(Employee employee, int start, int end) {
         var shift = new ShiftAssignment();
         shift.setId(UUID.randomUUID());

@@ -14,4 +14,7 @@ public interface KioskDeviceRepository extends JpaRepository<KioskDevice, UUID> 
 
     @Lock(LockModeType.PESSIMISTIC_READ)
     Optional<KioskDevice> findByKeyHash(String keyHash);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<KioskDevice> findForUpdateByKeyHash(String keyHash);
 }

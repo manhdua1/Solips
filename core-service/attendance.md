@@ -16,3 +16,27 @@ The new JPA mappings require `kiosk_devices` and `attendance_logs`. Review and p
 - Manager: `GET /api/manager/attendance/corrections` lists corrections for employees in non-deleted departments the manager's linked employee currently manages. `POST /api/manager/attendance/corrections/{id}/decision` takes `{outcome, reason}` with `APPROVED` or `REJECTED` and a required reason (up to 500 characters). Managers cannot review their own submissions or assignments. Foreign assignments and out-of-scope reviews return 404. Employee and manager correction operations check the current account role as well as the JWT authority.
 - A pending or approved request prevents another submission for that assignment (409); rejection permits resubmission. Each request and its one optional final decision are separate immutable rows. The audit records user IDs, server timestamps, reasons, proposed times, outcome, and the department at review time. Only approval replaces the assignment's effective check-in and check-out in daily calculations. Raw logs, receipts, and kiosk write restrictions are unchanged.
 - Before deployment, provision nullable unique `users.employee_id` (foreign key to `employees.id`), `attendance_corrections` (foreign key and index on `assignment_id`), and `attendance_correction_decisions` (primary key `correction_id`, also a foreign key to the correction). Existing accounts remain unlinked until configured. No schema changes are applied by the offline tests.
+
+## Week 7 kiosk PIN fallback
+
+- `PUT /api/admin/attendance/pins/{employeeId}` (Admin bearer): set or replace an employee's PIN with `{"pin":"012345"}`. Supply 6–12 ASCII digits as a string. Returns `204` and no body. Only a salted BCrypt hash is stored. Use HTTPS and do not log PIN bodies or device headers.
+- `POST /api/kiosk/attendance/pin` (`X-Kiosk-Key`): takes `employeeCode`, `pin`, `workDate` (`YYYY-MM-DD`), `period` (`MORNING` or `AFTERNOON`), and `checkIn`/`checkOut` (ISO instant, at most six fractional digits). The assignment must be assigned and its scan window closed. Proposed times must be ordered and inside the assignment window. Returns `202` with `result: {receiptId, status: "PENDING"}`. A pending or approved correction for the assignment blocks another submission.
+- `GET /api/kiosk/attendance/pin/result/{id}` (`X-Kiosk-Key`): returns only the opaque receipt ID and `PENDING`, `APPROVED`, or `REJECTED`. Unknown and other-device receipts return `404`; revoked devices cannot read receipts. Existing receipts remain readable even when new PIN submissions are disabled.
+- New submissions default off (`app.attendance.pin-enabled`, environment variable `APP_ATTENDANCE_PIN_ENABLED`). This switch does not enable the biometric write path. After input validation, each authenticated enabled submission consumes one device attempt (30 per 15 minutes); credential checks for an eligible employee are capped at 5 per 15 minutes across all devices. Windows start on the first attempt and survive restarts. Unknown codes consume the device budget; unknown, inactive, unconfigured, capped employees and wrong PINs share the same `403` credential error. Device exhaustion returns `429`.
+- The existing managed-department correction queue and decision endpoint handle these pending requests. Correction views identify kiosk submissions by `submittedDeviceId` instead of `submittedBy`. Only approval replaces effective shift times; PIN submissions and decisions never create biometric logs.
+- Before deployment, provision `employees.attendance_pin_hash` as nullable `varchar(60)`; add `attendance_pin_attempts` (`integer not null default 0`) and `attendance_pin_window` (nullable `bigint`, UTC epoch seconds) on both `employees` and `kiosk_devices`. Make `attendance_corrections.submitted_by` nullable and add nullable `submitted_device_id` with a foreign key to `kiosk_devices.id`; retain all existing records. Apply schema changes through a reviewed migration before starting the service.
+
+## Week 7 attendance reports
+
+All endpoints use an Admin bearer and optionally accept `employeeId` to narrow the report.
+
+| Route | Result |
+| --- | --- |
+| `GET /api/admin/attendance/reports/day?date=2026-11-24` | Daily dashboard totals and employee-day rows |
+| `GET /api/admin/attendance/reports/day.csv?date=2026-11-24` | Daily UTF-8 CSV attachment |
+| `GET /api/admin/attendance/reports/day.xlsx?date=2026-11-24` | Daily Excel workbook |
+| `GET /api/admin/attendance/reports/month?month=2026-11` | Monthly totals and employee-day table |
+| `GET /api/admin/attendance/reports/month.csv?month=2026-11` | UTF-8 CSV attachment with formula-like text neutralized |
+| `GET /api/admin/attendance/reports/month.xlsx?month=2026-11` | Excel workbook with text, date, numeric and boolean cells |
+
+Reports share Admin and employee history's effective calculations: one row per employee and closed assigned business day, including approved corrections only. Today, future days, and days with a scan window still open are omitted. Rows sort by date, employee code and stable assignment ID. Totals sum the rows (absence counts are per shift, missing-out and holiday counts are per employee-day). Exports use the same query and row order as JSON, with the business columns only. Separate requests can differ if new decisions arrive between them. Reports cap results at 10,000 rows and return `422` rather than silently truncating.

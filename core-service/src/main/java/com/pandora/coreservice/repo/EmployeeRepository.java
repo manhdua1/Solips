@@ -19,6 +19,9 @@ public interface EmployeeRepository extends JpaRepository<Employee, UUID> {
 
     Optional<Employee> findByIdAndDeletedAtIsNull(UUID id);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Employee> findByCodeAndDeletedAtIsNull(String code);
+
     @Lock(LockModeType.PESSIMISTIC_READ)
     @Query("SELECT e FROM Employee e WHERE e.id = :id AND e.deletedAt IS NULL")
     Optional<Employee> findActiveByIdForReference(@Param("id") UUID id);

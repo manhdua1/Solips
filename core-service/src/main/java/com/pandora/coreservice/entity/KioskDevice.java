@@ -35,4 +35,9 @@ public class KioskDevice {
     private Instant createdAt;
 
     private Instant revokedAt;
+
+    @Column(nullable = false, columnDefinition = "integer default 0")
+    private int attendancePinAttempts;
+
+    private Long attendancePinWindow;
 }

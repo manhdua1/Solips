@@ -2,12 +2,18 @@ package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
 import com.pandora.coreservice.dto.CorrectionDto;
+import com.pandora.coreservice.dto.AttendancePinDto;
+import com.pandora.coreservice.dto.DeviceDto;
+import com.pandora.coreservice.exception.AppException;
+import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.entity.Role;
 import com.pandora.coreservice.entity.User;
 import com.pandora.coreservice.security.JwtService;
 import com.pandora.coreservice.service.AttendanceAccountService;
 import com.pandora.coreservice.service.AttendanceCorrectionService;
 import com.pandora.coreservice.service.AttendanceHistoryService;
+import com.pandora.coreservice.service.AttendancePinService;
+import com.pandora.coreservice.service.AttendanceReportService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -17,6 +23,8 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
+import java.time.YearMonth;
+import java.util.List;
 import java.util.UUID;
 
 import static com.pandora.coreservice.entity.AttendanceCorrectionDecision.Outcome.APPROVED;
@@ -26,7 +34,8 @@ import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@WebMvcTest({AttendanceAccountController.class, OwnAttendanceController.class, ManagerAttendanceController.class})
+@WebMvcTest({AttendanceAccountController.class, OwnAttendanceController.class, ManagerAttendanceController.class,
+        AttendancePinController.class, AttendanceReportController.class})
 @Import({SecurityConfig.class, JwtService.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CrudSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class WeekSevenAttendanceMvcTest {
@@ -41,6 +50,8 @@ class WeekSevenAttendanceMvcTest {
     @MockitoBean AttendanceAccountService accounts;
     @MockitoBean AttendanceHistoryService history;
     @MockitoBean AttendanceCorrectionService corrections;
+        @MockitoBean AttendancePinService pins;
+        @MockitoBean AttendanceReportService reports;
 
     @Test
     void ownHistoryUsesAuthenticatedSubjectEvenWithForeignEmployeeParameter() throws Exception {
@@ -89,6 +100,54 @@ class WeekSevenAttendanceMvcTest {
                 .header(AUTHORIZATION, token(Role.Manager))).andExpect(status().isOk());
         verify(corrections).review(SUBJECT, TARGET, new CorrectionDto.Review(APPROVED, "Verified"));
         verifyNoMoreInteractions(corrections);
+    }
+
+    @Test
+    void pinSetupIsAdminOnlyAndNeverReturnsCredential() throws Exception {
+        var path = "/api/admin/attendance/pins/" + TARGET;
+        var body = "{\"pin\":\"005219\"}";
+        mvc.perform(put(path).contentType(APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        mvc.perform(put(path).contentType(APPLICATION_JSON).content(body)
+                .header(AUTHORIZATION, token(Role.Manager))).andExpect(status().isForbidden());
+        mvc.perform(put(path).contentType(APPLICATION_JSON).content(body)
+                .header(AUTHORIZATION, token(Role.Admin))).andExpect(status().isNoContent())
+                .andExpect(content().string(""));
+        verify(pins).setup(TARGET, new AttendancePinDto.Setup("005219"));
+    }
+
+    @Test
+    void kioskReceiptsRequireADeviceKeyNotAnAdminBearer() throws Exception {
+        var path = "/api/kiosk/attendance/pin";
+        var body = """
+                {"pin":"005219","employeeCode":"E01","workDate":"2026-11-24","period":"MORNING",
+                 "checkIn":"2026-11-24T01:00:00Z","checkOut":"2026-11-24T05:00:00Z"}
+                """;
+        when(pins.submit(isNull(), any())).thenThrow(new AppException(ErrorCode.UNAUTHENTICATED));
+        doReturn(new AttendancePinDto.Receipt(TARGET, "PENDING")).when(pins).submit(eq("device-key"), any());
+        when(pins.result("device-key", TARGET)).thenReturn(new AttendancePinDto.Receipt(TARGET, "PENDING"));
+        mvc.perform(post(path).contentType(APPLICATION_JSON).content(body)
+                .header(AUTHORIZATION, token(Role.Admin))).andExpect(status().isUnauthorized());
+        mvc.perform(post(path).contentType(APPLICATION_JSON).content(body).header(DeviceDto.KEY_HEADER, "device-key"))
+                .andExpect(status().isAccepted()).andExpect(jsonPath("$.result.receiptId").value(TARGET.toString()))
+                .andExpect(jsonPath("$.result.status").value("PENDING")).andExpect(jsonPath("$.result.employeeId").doesNotExist());
+        mvc.perform(get(path + "/result/" + TARGET).header(DeviceDto.KEY_HEADER, "device-key"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.status").value("PENDING"));
+    }
+
+    @Test
+    void reportEndpointsAreAdminOnlyAndParseIsoMonth() throws Exception {
+        var path = "/api/admin/attendance/reports/month";
+        var month = YearMonth.of(2026, 11);
+        when(reports.month(month, null)).thenReturn(new AttendanceReportService.Month(month,
+                new AttendanceReportService.Totals(0, 0, 0, 0, 0, 0, 0), List.of()));
+        mvc.perform(get(path).param("month", "2026-11")).andExpect(status().isUnauthorized());
+        mvc.perform(get(path + ".xlsx").param("month", "2026-11").header(AUTHORIZATION, token(Role.Employee)))
+                .andExpect(status().isForbidden());
+        mvc.perform(get(path).param("month", "2026-11").header(AUTHORIZATION, token(Role.Admin)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.result.month").value("2026-11"));
+        mvc.perform(get(path + ".csv").param("month", "2026-11").header(AUTHORIZATION, token(Role.Admin)))
+                .andExpect(status().isOk()).andExpect(content().contentType("text/csv;charset=UTF-8"))
+                .andExpect(header().string("Content-Disposition", "attachment; filename=\"attendance-2026-11.csv\""));
     }
 
     private String token(Role role) {

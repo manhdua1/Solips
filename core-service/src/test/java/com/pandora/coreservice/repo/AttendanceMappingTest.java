@@ -77,6 +77,8 @@ class AttendanceMappingTest {
                 assertNotNull(repositories.getRepository(ShiftAssignmentRepository.class));
                 assertNotNull(repositories.getRepository(AttendanceCorrectionRepository.class));
                 assertNotNull(repositories.getRepository(AttendanceCorrectionDecisionRepository.class));
+                assertNotNull(repositories.getRepository(KioskDeviceRepository.class));
+                assertNotNull(repositories.getRepository(EmployeeRepository.class));
             }
         } finally {
             StandardServiceRegistryBuilder.destroy(registry);

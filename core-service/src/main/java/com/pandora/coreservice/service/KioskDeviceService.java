@@ -80,10 +80,20 @@ public class KioskDeviceService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public KioskDevice requireActive(String rawKey) {
+        return requireActive(rawKey, false);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public KioskDevice requireActiveForUpdate(String rawKey) {
+        return requireActive(rawKey, true);
+    }
+
+    private KioskDevice requireActive(String rawKey, boolean writeLock) {
         if (rawKey == null || !KEY_FORMAT.matcher(rawKey).matches()) {
             throw new AppException(ErrorCode.UNAUTHENTICATED);
         }
-        KioskDevice device = devices.findByKeyHash(hash(rawKey))
+        String keyHash = hash(rawKey);
+        KioskDevice device = (writeLock ? devices.findForUpdateByKeyHash(keyHash) : devices.findByKeyHash(keyHash))
                 .orElseThrow(() -> new AppException(ErrorCode.UNAUTHENTICATED));
         if (device.getStatus() != KioskDevice.Status.ACTIVE) {
             throw new AppException(ErrorCode.ACCESS_DENIED);
