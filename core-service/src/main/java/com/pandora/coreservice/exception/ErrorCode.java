@@ -38,7 +38,12 @@ public enum ErrorCode {
     PIN_ATTEMPT_LIMIT(1026, "PIN attempt limit reached; try again later", HttpStatus.TOO_MANY_REQUESTS),
     PIN_DISABLED(1027, "PIN fallback is disabled", HttpStatus.FORBIDDEN),
     REPORT_TOO_LARGE(1028, "Report exceeds row limit; filter by employee", HttpStatus.UNPROCESSABLE_ENTITY),
-    ATTENDANCE_WRITE_DISABLED(1031, "Attendance writes are disabled", HttpStatus.FORBIDDEN);
+    ATTENDANCE_WRITE_DISABLED(1031, "Attendance writes are disabled", HttpStatus.FORBIDDEN),
+    LIVENESS_REJECTED(1032, "Liveness check failed", HttpStatus.UNPROCESSABLE_ENTITY),
+    ATTENDANCE_NO_MATCH(1033, "No confident employee match", HttpStatus.UNPROCESSABLE_ENTITY),
+    ATTENDANCE_NO_WINDOW(1034, "No eligible scan window", HttpStatus.UNPROCESSABLE_ENTITY),
+    ATTENDANCE_DUPLICATE(1035, "A recent scan already exists", HttpStatus.CONFLICT),
+    ATTENDANCE_DEDUP_UNAVAILABLE(1036, "Attendance deduplication unavailable", HttpStatus.SERVICE_UNAVAILABLE);
 
     private final int code;
     private final String message;

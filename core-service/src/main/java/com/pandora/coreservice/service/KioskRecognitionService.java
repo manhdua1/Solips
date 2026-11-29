@@ -14,7 +14,6 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,9 +48,17 @@ public class KioskRecognitionService {
 
     @Transactional(readOnly = true)
     public KioskRecognitionResult matchCandidateSamples(FaceEmbeddingResult probeResult) {
+        Match match = match(probeResult);
+        return new KioskRecognitionResult(match.employeeId() != null, match.reason());
+    }
+
+    record Match(UUID employeeId, double score, String reason) {}
+
+    @Transactional(readOnly = true)
+    public Match match(FaceEmbeddingResult probeResult) {
         List<FaceCandidateSampleDto> candidates = employeeFaceSampleRepository.findActiveCandidateSamples();
         if (candidates == null || candidates.isEmpty()) {
-            return new KioskRecognitionResult(false, "NO_ENROLLED_SAMPLES");
+            return new Match(null, 0, "NO_ENROLLED_SAMPLES");
         }
 
         int liveDim = probeResult.getDimension();
@@ -115,11 +122,11 @@ public class KioskRecognitionService {
         }
 
         if (employeeScores.isEmpty()) {
-            return new KioskRecognitionResult(false, "NO_ENROLLED_SAMPLES");
+            return new Match(null, 0, "NO_ENROLLED_SAMPLES");
         }
 
-        List<Double> rankedScores = employeeScores.values().stream()
-                .sorted(Comparator.reverseOrder())
+        var rankedScores = employeeScores.entrySet().stream()
+            .sorted(Map.Entry.<UUID, Double>comparingByValue().reversed())
                 .toList();
 
         double minScore = 0.50;
@@ -128,27 +135,22 @@ public class KioskRecognitionService {
             minScore = faceProperties.getRecognition().getMinScore();
             minMargin = faceProperties.getRecognition().getMinMargin();
         }
+        if (!Double.isFinite(minScore) || minScore <= 0 || minScore > 1
+                || !Double.isFinite(minMargin) || minMargin <= 0 || minMargin > 2) {
+            throw new AppException(ErrorCode.FACE_SERVICE_UNAVAILABLE);
+        }
 
-        double top1 = rankedScores.get(0);
+        double top1 = rankedScores.getFirst().getValue();
         double epsilon = 1e-6;
 
-        if (rankedScores.size() == 1) {
-            if (top1 >= (minScore - epsilon)) {
-                return new KioskRecognitionResult(true, "MATCHED");
-            } else {
-                return new KioskRecognitionResult(false, "UNKNOWN");
-            }
-        }
-
-        double top2 = rankedScores.get(1);
         if (top1 < (minScore - epsilon)) {
-            return new KioskRecognitionResult(false, "UNKNOWN");
+            return new Match(null, 0, "UNKNOWN");
         }
-        if ((top1 - top2) < (minMargin - epsilon)) {
-            return new KioskRecognitionResult(false, "AMBIGUOUS");
+        if (rankedScores.size() > 1 && top1 - rankedScores.get(1).getValue() < (minMargin - epsilon)) {
+            return new Match(null, 0, "AMBIGUOUS");
         }
 
-        return new KioskRecognitionResult(true, "MATCHED");
+        return new Match(rankedScores.getFirst().getKey(), top1, "MATCHED");
     }
 
     public static double computeCosineSimilarity(List<Float> u, float[] v) {

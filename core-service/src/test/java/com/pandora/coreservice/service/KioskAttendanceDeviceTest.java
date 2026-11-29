@@ -23,7 +23,10 @@ class KioskAttendanceDeviceTest {
     private final KioskDeviceRepository repository = mock(KioskDeviceRepository.class);
     private final AttendanceLogRepository logs = mock(AttendanceLogRepository.class);
     private final KioskDeviceService devices = new KioskDeviceService(repository, Clock.fixed(NOW, ZoneOffset.UTC));
-    private final KioskAttendanceService attendance = new KioskAttendanceService(devices, logs);
+    private final AttendanceScanWriter writer = new AttendanceScanWriter(devices, logs, null, null, null, null, null);
+    private final FaceServiceClient face = mock(FaceServiceClient.class);
+    private final KioskAttendanceService attendance = new KioskAttendanceService(devices, logs, writer, face,
+            Clock.fixed(NOW, ZoneOffset.UTC), false, "");
 
     @Test
     void issuedKeyAuthenticatesOnlyUntilRevocationAndIsNeverStored() {
@@ -52,7 +55,7 @@ class KioskAttendanceDeviceTest {
         assertEquals(ErrorCode.ACCESS_DENIED, assertThrows(AppException.class,
                 () -> attendance.result(issued.rawKey(), request)).getErrorCode());
         assertEquals(ErrorCode.ACCESS_DENIED, assertThrows(AppException.class,
-                () -> attendance.submit(issued.rawKey(), request)).getErrorCode());
+                () -> attendance.submit(issued.rawKey(), request, null)).getErrorCode());
         verifyNoInteractions(logs);
     }
 
@@ -67,20 +70,21 @@ class KioskAttendanceDeviceTest {
         UUID foreign = UUID.randomUUID();
         when(logs.findReceipt(request)).thenReturn(Optional.of(receipt(device.getId())));
         when(logs.findReceipt(foreign)).thenReturn(Optional.of(receipt(UUID.randomUUID())));
-        assertEquals(new DeviceDto.Receipt(true, "SUCCESS", request, NOW), attendance.submit(key, request));
-        assertEquals(attendance.submit(key, request), attendance.result(key, request));
+        assertEquals(new DeviceDto.Receipt(true, "SUCCESS", request, NOW), attendance.submit(key, request, null));
+        assertEquals(attendance.submit(key, request, null), attendance.result(key, request));
         assertEquals(ErrorCode.INVALID_REQUEST, assertThrows(AppException.class,
-                () -> attendance.submit(key, foreign)).getErrorCode());
+                () -> attendance.submit(key, foreign, null)).getErrorCode());
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(AppException.class,
                 () -> attendance.result(key, foreign)).getErrorCode());
         assertEquals(ErrorCode.RESOURCE_NOT_FOUND, assertThrows(AppException.class,
                 () -> attendance.result(key, missing)).getErrorCode());
         assertEquals(ErrorCode.ATTENDANCE_WRITE_DISABLED, assertThrows(AppException.class,
-                () -> attendance.submit(key, missing)).getErrorCode());
+                () -> attendance.submit(key, missing, null)).getErrorCode());
         verify(logs, times(3)).findReceipt(request);
         verify(logs, times(2)).findReceipt(foreign);
         verify(logs, times(2)).findReceipt(missing);
         verifyNoMoreInteractions(logs);
+        verifyNoInteractions(face);
     }
 
     private static AttendanceLogRepository.ReceiptSource receipt(UUID deviceId) {

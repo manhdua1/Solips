@@ -41,7 +41,7 @@ public class KioskAttendanceController {
         if (image.getContentType() == null || !IMAGE_TYPES.contains(image.getContentType())) {
             throw new AppException(ErrorCode.UNSUPPORTED_MEDIA_TYPE);
         }
-        return ApiResponse.success(attendance.submit(key, parseRequestId(requestId)));
+        return ApiResponse.success(attendance.submit(key, parseRequestId(requestId), image));
     }
 
     @GetMapping("/result/{requestId}")

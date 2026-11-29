@@ -22,6 +22,9 @@ public interface AttendanceLogRepository extends JpaRepository<AttendanceLog, UU
     @Query("select l.device.id as deviceId, l.scanTime as scanTime from AttendanceLog l where l.requestId = :requestId")
     Optional<ReceiptSource> findReceipt(UUID requestId);
 
+        boolean existsByAssignmentEmployeeIdAndScanTimeGreaterThanAndScanTimeLessThan(
+            UUID employeeId, Instant earliestExclusive, Instant latestExclusive);
+
     @EntityGraph(attributePaths = {"assignment", "device"})
     @Query("""
             select l from AttendanceLog l

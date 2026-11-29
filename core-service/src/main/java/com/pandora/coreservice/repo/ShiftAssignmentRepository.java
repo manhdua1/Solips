@@ -21,6 +21,14 @@ public interface ShiftAssignmentRepository extends JpaRepository<ShiftAssignment
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<ShiftAssignment> findForUpdateById(UUID id);
 
+                @Lock(LockModeType.PESSIMISTIC_WRITE)
+                @Query("""
+                                                select a from ShiftAssignment a
+                                                where a.employee.id = :employeeId and a.status = :status
+                                                        and a.windowStartUtc <= :time and a.windowEndUtc >= :time
+                                                """)
+                List<ShiftAssignment> findOpenForUpdate(UUID employeeId, AssignmentStatus status, Instant time);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<ShiftAssignment> findForUpdateByEmployeeIdAndAssignmentDateAndPeriodAndStatus(
             UUID employeeId, LocalDate assignmentDate, ShiftType period, AssignmentStatus status);

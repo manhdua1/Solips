@@ -1,13 +1,14 @@
 # main.py
 import asyncio
+import math
 import os
 import secrets
-from typing import Optional
 
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from config import load_environment
 
@@ -15,6 +16,7 @@ from config import load_environment
 load_environment()
 
 from face_engine import FaceEngine, QualityCheckError
+from attendance_pad import PadUnavailable, configured_pad, digest, fingerprint
 
 MAX_IMAGE_BYTES = int(os.getenv("MAX_IMAGE_BYTES", str(2 * 1024 * 1024)))  # 2 MiB per image default
 MAX_REQUEST_BYTES = int(os.getenv("MAX_REQUEST_BYTES", str(7 * 1024 * 1024)))
@@ -65,7 +67,7 @@ def verify_auth(request: Request, require_secret: bool = False):
         raise HTTPException(status_code=401, detail="UNAUTHORIZED")
 
 
-async def read_and_validate_image(file: UploadFile) -> np.ndarray:
+async def read_and_validate_image(file: UploadFile, *, include_digest=False):
     raw_content_type = (file.content_type or "").lower().strip()
     content_type = raw_content_type.split(";")[0].strip()
     if content_type not in ALLOWED_CONTENT_TYPES:
@@ -102,7 +104,7 @@ async def read_and_validate_image(file: UploadFile) -> np.ndarray:
             detail=f"UPLOAD_LIMITS_EXCEEDED: Dimensions {w}x{h} ({w*h} pixels) exceed maximum side {MAX_SIDE} or pixel limit {MAX_PIXELS}",
         )
 
-    return img
+    return (img, digest(buffer)) if include_digest else img
 
 
 @app.get("/health")
@@ -198,6 +200,59 @@ async def enrollment_quality(request: Request, file: UploadFile = File(...)):
         raise HTTPException(status_code=422, detail=e.code)
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
+
+
+def attendance_policy():
+    pad = configured_pad()
+    quality = FaceEngine.quality_policy()
+    if (not all(map(math.isfinite, quality.values()))
+            or quality["min_width"] <= 0 or quality["min_height"] <= 0
+            or not 0 < quality["min_area_ratio"] <= 1 or quality["min_laplacian_var"] <= 0
+            or not 0 <= quality["min_brightness"] < quality["max_brightness"] <= 255):
+        raise PadUnavailable()
+    artifacts = engine.attendance_artifacts()
+    if engine.get_model_version() != artifacts["recognition"]:
+        raise PadUnavailable()
+    policy = fingerprint(pad.profile_sha, quality,
+                         {"id": engine.MODEL_ID, "preprocessing": engine.PREPROCESSING_VERSION,
+                          "dimension": engine.DIMENSION, "detectionSize": engine.det_size, **artifacts},
+                         [MAX_IMAGE_BYTES, MAX_SIDE, MAX_PIXELS, MAX_REQUEST_BYTES])
+    return pad, quality, policy
+
+
+def attendance_inference(img, frame_sha):
+    pad, quality, policy = attendance_policy()
+    faces = engine.analyze(img)
+    if len(faces) != 1:
+        raise QualityCheckError("NO_FACE" if not faces else "MULTIPLE_FACES")
+    face = faces[0]
+    x1, y1, x2, y2 = map(float, face.bbox)
+    h, w = img.shape[:2]
+    if not (0 <= x1 < x2 <= w and 0 <= y1 < y2 <= h):
+        raise QualityCheckError("FACE_TOO_SMALL")
+    result = engine.evaluate_enrollment_quality(img, face, quality)
+    if len(result["embedding"]) != engine.DIMENSION or not all(map(math.isfinite, result["embedding"])):
+        raise PadUnavailable()
+    score = pad.score(img, face.bbox)
+    if not math.isfinite(score) or not 0 <= score <= 1:
+        raise PadUnavailable()
+    if score < pad.config["threshold"]:
+        raise QualityCheckError("LIVENESS_REJECTED")
+    result.update(frameSha256=frame_sha, livenessScore=score, policyFingerprint=policy)
+    return result
+
+
+@app.post("/attendance/infer")
+async def infer_attendance(request: Request, file: UploadFile = File(...)):
+    verify_auth(request, require_secret=True)
+    img, frame_sha = await read_and_validate_image(file, include_digest=True)
+    try:
+        async with inference_semaphore:
+            return await run_in_threadpool(attendance_inference, img, frame_sha)
+    except QualityCheckError as exc:
+        raise HTTPException(status_code=422, detail=exc.code) from None
+    except Exception:
+        raise HTTPException(status_code=503, detail="ATTENDANCE_INFERENCE_UNAVAILABLE") from None
 
 
 if __name__ == "__main__":

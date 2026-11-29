@@ -43,6 +43,9 @@ public class AttendanceLog {
     @Column(nullable = false, length = 64, updatable = false)
     private String frameSha256;
 
+    @Column(length = 64, updatable = false)
+    private String policyFingerprint;
+
     @Column(nullable = false, updatable = false)
     private Instant createdAt;
 }

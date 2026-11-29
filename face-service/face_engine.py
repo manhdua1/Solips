@@ -30,6 +30,7 @@ class FaceEngine:
         self.model_name = model
         self.det_size = det_size
         self._model_version: Optional[str] = None
+        self._attendance_artifacts = None
         self.app = None
         self._init_lock = threading.Lock()
 
@@ -71,6 +72,18 @@ class FaceEngine:
         self._model_version = "UNAVAILABLE"
         return self._model_version
 
+    def attendance_artifacts(self):
+        if self._attendance_artifacts is None:
+            # Attendance never provisions the InsightFace bundle on demand.
+            if not (Path.home() / ".insightface" / "models" / self.model_name).is_dir():
+                raise ValueError("Face artifacts unavailable")
+            self._load_app()
+            self._attendance_artifacts = {
+                name: hashlib.sha256(Path(self.app.models[name].model_file).read_bytes()).hexdigest()
+                for name in ("detection", "recognition")
+            }
+        return self._attendance_artifacts
+
     @staticmethod
     def decode(data: bytes) -> np.ndarray:
         img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)  # BGR
@@ -103,7 +116,19 @@ class FaceEngine:
                 pass
         return self.analyze(img)
 
-    def _evaluate_quality_metrics(self, img: np.ndarray, face: Any) -> Tuple[Dict[str, Any], Dict[str, float]]:
+    @staticmethod
+    def quality_policy():
+        return {
+            "min_width": int(os.getenv("MIN_FACE_WIDTH", "120")),
+            "min_height": int(os.getenv("MIN_FACE_HEIGHT", "120")),
+            "min_area_ratio": float(os.getenv("MIN_FACE_AREA_RATIO", "0.10")),
+            "min_laplacian_var": float(os.getenv("MIN_LAPLACIAN_VAR", "100.0")),
+            "min_brightness": float(os.getenv("MIN_BRIGHTNESS", "50.0")),
+            "max_brightness": float(os.getenv("MAX_BRIGHTNESS", "205.0")),
+        }
+
+    def _evaluate_quality_metrics(self, img: np.ndarray, face: Any, policy=None) -> Tuple[Dict[str, Any], Dict[str, float]]:
+        policy = self.quality_policy() if policy is None else policy
         h_img, w_img = img.shape[:2]
         bbox = face.bbox
         x1, y1, x2, y2 = float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3])
@@ -117,9 +142,9 @@ class FaceEngine:
         area_ratio = face_area / img_area if img_area > 0 else 0.0
 
         # Quality check: Face size (>=120x120 and >=10% image area)
-        min_width = int(os.getenv("MIN_FACE_WIDTH", "120"))
-        min_height = int(os.getenv("MIN_FACE_HEIGHT", "120"))
-        min_area_ratio = float(os.getenv("MIN_FACE_AREA_RATIO", "0.10"))
+        min_width = policy["min_width"]
+        min_height = policy["min_height"]
+        min_area_ratio = policy["min_area_ratio"]
 
         if face_w < min_width or face_h < min_height or area_ratio < min_area_ratio:
             raise QualityCheckError(
@@ -142,7 +167,7 @@ class FaceEngine:
 
         # Quality check: Blur (Laplacian variance >= 100)
         laplacian_var = float(cv2.Laplacian(gray_crop, cv2.CV_64F).var())
-        min_laplacian_var = float(os.getenv("MIN_LAPLACIAN_VAR", "100.0"))
+        min_laplacian_var = policy["min_laplacian_var"]
         if laplacian_var < min_laplacian_var:
             raise QualityCheckError(
                 "IMAGE_BLURRY",
@@ -151,8 +176,8 @@ class FaceEngine:
 
         # Quality check: Illumination (mean grayscale brightness 50..205)
         mean_brightness = float(np.mean(gray_crop))
-        min_brightness = float(os.getenv("MIN_BRIGHTNESS", "50.0"))
-        max_brightness = float(os.getenv("MAX_BRIGHTNESS", "205.0"))
+        min_brightness = policy["min_brightness"]
+        max_brightness = policy["max_brightness"]
         if mean_brightness < min_brightness or mean_brightness > max_brightness:
             raise QualityCheckError(
                 "ILLUMINATION_POOR",
@@ -212,8 +237,8 @@ class FaceEngine:
             "quality": quality_metrics,
         }
 
-    def evaluate_enrollment_quality(self, img: np.ndarray, face: Any) -> Dict[str, Any]:
-        quality_metrics, _ = self._evaluate_quality_metrics(img, face)
+    def evaluate_enrollment_quality(self, img: np.ndarray, face: Any, policy=None) -> Dict[str, Any]:
+        quality_metrics, _ = self._evaluate_quality_metrics(img, face, policy)
 
         # Vector normalization and finite check
         raw_emb = getattr(face, "normed_embedding", None)

@@ -94,7 +94,7 @@ class AttendanceRoutesMvcTest {
         when(kiosk.result(KEY, ID)).thenReturn(new DeviceDto.Receipt(true, "SUCCESS", ID, NOW));
         mvc.perform(get(KIOSK + "/result/" + ID).header(DeviceDto.KEY_HEADER, KEY)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.result.length()").value(4)).andExpect(jsonPath("$.result.requestId").value(ID.toString()));
-        when(kiosk.submit(KEY, ID)).thenThrow(new AppException(ErrorCode.ATTENDANCE_WRITE_DISABLED));
+        when(kiosk.submit(eq(KEY), eq(ID), any())).thenThrow(new AppException(ErrorCode.ATTENDANCE_WRITE_DISABLED));
         for (String path : List.of(KIOSK, KIOSK + "/scan")) {
             mvc.perform(multipart(path).file(new MockMultipartFile("image", "test.webp", "image/webp", new byte[]{1}))
                             .param("requestId", ID.toString()).param("clientCaptureTime", NOW.toString())
