@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
+import type { FormEvent } from 'react'
 import './kiosk.css'
 import { KioskError, recognizeKiosk } from './kiosk-api.ts'
 import type { KioskReason, KioskResult } from './kiosk-api.ts'
 import { captureKioskFrame, startKioskRecognitionLoop } from './kiosk-recognition-loop.ts'
 import KioskAttendance from './KioskAttendance.tsx'
+import { createKioskScanner } from './kiosk-scan.ts'
+import type { ScanOutcome } from './kiosk-scan.ts'
 
 const recognitionMessages: Record<KioskReason, string> = {
   MATCHED: 'Nhận diện khớp (demo, không ghi nhận chấm công)',
@@ -51,7 +54,14 @@ function formatVietnameseClock(date: Date) {
 }
 
 export default function Kiosk({ onExit, authenticated }: KioskProps) {
-  const [status, setStatus] = useState<'requesting' | 'active' | 'denied' | 'not-found' | 'error' | 'unsupported'>('requesting')
+  const [mode, setMode] = useState<'demo' | 'attendance' | null>(null)
+  const [scanner, setScanner] = useState<ReturnType<typeof createKioskScanner> | null>(null)
+  const [scanOutcome, setScanOutcome] = useState<ScanOutcome | null>(null)
+  const [scanError, setScanError] = useState('')
+  const [scanBusy, setScanBusy] = useState(false)
+  const scanAction = useRef<AbortController | null>(null)
+  const scanPending = scanOutcome?.kind === 'uncertain'
+  const [status, setStatus] = useState<'idle' | 'checking' | 'blocked' | 'requesting' | 'active' | 'denied' | 'not-found' | 'error' | 'unsupported'>('idle')
   const [errorMessage, setErrorMessage] = useState('')
   const [isMirrored, setIsMirrored] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(() => (typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false))
@@ -79,7 +89,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
 
   useEffect(() => {
     let disposed = false
-    if (status === 'active') {
+    if (status === 'active' && mode === 'demo') {
       void drainRef.current.then(() => {
         if (disposed) return
         setRecognitionError('')
@@ -99,11 +109,70 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
       disposed = true
       stopRecognition()
     }
-  }, [status, selectedDeviceId, retryCount, recognitionRetry])
+  }, [mode, status, selectedDeviceId, retryCount, recognitionRetry])
+
+  useEffect(() => () => scanAction.current?.abort(), [])
+
+  const connectAttendance = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = event.currentTarget
+    const key = String(new FormData(form).get('key') ?? '').trim()
+    form.reset()
+    if (!key) {
+      setScanError('Vui lòng nhập khóa thiết bị.')
+      return
+    }
+    setScanError('')
+    setScanner(createKioskScanner(key))
+    setStatus('checking')
+    setMode('attendance')
+  }
+
+  const stopMode = () => {
+    stopRecognition()
+    setMode(null)
+    setScanner(null)
+    setStatus('idle')
+    setVideoResolution(null)
+    setScanOutcome(null)
+    setScanError('')
+    setRecognition(null)
+    setRecognitionError('')
+  }
+
+  const runScan = async (recover: boolean) => {
+    if (!scanner || scanAction.current || (recover ? !scanPending : scanPending || status !== 'active')) return
+    const action = new AbortController()
+    scanAction.current = action
+    setScanBusy(true)
+    setScanError('')
+    if (!recover) setScanOutcome(null)
+    try {
+      if (recover) setScanOutcome(await scanner.recover(action.signal))
+      else {
+        const frame = await captureKioskFrame(videoRef.current, action.signal)
+        if (!frame) throw new KioskError('Camera chưa có khung hình. Vui lòng thử lại.')
+        setScanOutcome(await scanner.scan(frame, action.signal))
+      }
+    } catch (failure) {
+      if (!action.signal.aborted) {
+        if (failure instanceof KioskError && (failure.status === 401 || failure.status === 403)) {
+          streamRef.current?.getTracks().forEach((track) => track.stop())
+          setVideoResolution(null)
+          setStatus('blocked')
+        }
+        setScanError(failure instanceof KioskError ? failure.message : 'Không thể chấm công. Vui lòng kiểm tra camera.')
+      }
+    } finally {
+      scanAction.current = null
+      if (!action.signal.aborted) setScanBusy(false)
+    }
+  }
 
   const restartCamera = () => {
     stopRecognition()
-    setStatus('requesting')
+    setStatus(mode === 'attendance' ? 'checking' : 'requesting')
+    setScanError('')
     setRecognition(null)
     setRecognitionError('')
     setVideoResolution(null)
@@ -112,6 +181,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
 
   const exitKiosk = () => {
     stopRecognition()
+    scanAction.current?.abort()
     streamRef.current?.getTracks().forEach((track) => track.stop())
     onExit()
   }
@@ -152,9 +222,24 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
 
   // Camera stream lifecycle
   useEffect(() => {
+    if (!mode) return
     let isMounted = true
+    const controller = new AbortController()
 
     async function initCamera() {
+      if (mode === 'attendance') {
+        if (!scanner) return
+        try {
+          await scanner.checkStatus(controller.signal)
+        } catch (failure) {
+          if (isMounted) {
+            setStatus('blocked')
+            setScanError(failure instanceof KioskError ? failure.message : 'Không thể kiểm tra thiết bị.')
+          }
+          return
+        }
+        if (!isMounted) return
+      }
       if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         if (isMounted) {
           setStatus('unsupported')
@@ -234,6 +319,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
 
     return () => {
       isMounted = false
+      controller.abort()
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((track) => track.stop())
         streamRef.current = null
@@ -242,7 +328,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
         videoElement.srcObject = null
       }
     }
-  }, [selectedDeviceId, retryCount])
+  }, [mode, scanner, selectedDeviceId, retryCount])
 
   const handleLoadedMetadata = () => {
     if (videoRef.current) {
@@ -320,6 +406,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             type="button"
             className="kiosk-action-btn kiosk-action-btn--primary"
             onClick={exitKiosk}
+            disabled={scanBusy}
             aria-label={authenticated ? 'Quay lại trang làm việc' : 'Đăng nhập'}
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -336,10 +423,13 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
         {/* Status announcement badge */}
         <div className="kiosk-status-strip" role="status" aria-live="polite">
           <span
-            className={`status-indicator-dot status-indicator-dot--${status === 'active' ? 'active' : status === 'requesting' ? 'busy' : 'alert'}`}
+            className={`status-indicator-dot status-indicator-dot--${status === 'active' ? 'active' : status === 'requesting' || status === 'checking' ? 'busy' : 'alert'}`}
             aria-hidden="true"
           />
           <span className="status-indicator-text">
+            {status === 'idle' && 'Camera đang tắt'}
+            {status === 'checking' && 'Đang kiểm tra thiết bị chấm công…'}
+            {status === 'blocked' && 'Camera chấm công chưa được mở'}
             {status === 'active' && 'Camera đã kết nối'}
             {status === 'requesting' && 'Đang kích hoạt camera…'}
             {status === 'denied' && 'Cần cấp quyền camera'}
@@ -349,7 +439,38 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
           </span>
         </div>
 
-        <section
+        {mode === null && (
+          <section className="kiosk-recognition" aria-label="Chọn chế độ camera">
+            <form className="kiosk-mode-form" onSubmit={connectAttendance} autoComplete="off">
+              <label htmlFor="kiosk-scan-key">Khóa thiết bị chấm công</label>
+              <input id="kiosk-scan-key" className="kiosk-select" name="key" type="password" required autoComplete="off"
+                aria-invalid={!!scanError} aria-describedby={scanError ? 'kiosk-scan-key-error' : undefined} />
+              <button className="kiosk-retry-btn" type="submit">Kiểm tra thiết bị và mở camera</button>
+            </form>
+            {scanError && <p id="kiosk-scan-key-error" role="alert">{scanError}</p>}
+            <button className="kiosk-retry-btn" type="button" onClick={() => { setStatus('requesting'); setMode('demo') }}>
+              Mở demo nhận diện (không lưu chấm công)
+            </button>
+          </section>
+        )}
+        {mode === 'attendance' && (
+          <section className={`kiosk-recognition ${scanOutcome?.kind === 'recorded' ? 'kiosk-recognition--success' : ''}`} aria-label="Chấm công bằng khuôn mặt">
+            <p className="kiosk-recognition-message" role="status" aria-atomic="true">
+              {scanBusy ? 'Đang xác nhận kết quả chấm công…' : scanPending ? 'Chưa xác nhận được lượt chấm công. Hãy kiểm tra lại kết quả, không gửi ảnh mới.' : scanOutcome?.kind === 'recorded' ? 'Đã ghi nhận chấm công.' : status === 'active' && 'Nhìn thẳng vào camera rồi bấm Chấm công.'}
+            </p>
+            {scanError && <p role="alert">{scanError}</p>}
+            {scanPending && <p className="kiosk-demo-notice">Mã yêu cầu: <code>{scanOutcome.requestId}</code>. Chỉ có thể kiểm tra lại tại đây khi chưa rời màn hình.</p>}
+            {scanPending ? (
+              <button className="kiosk-retry-btn" type="button" disabled={scanBusy} onClick={() => void runScan(true)}>Kiểm tra lại kết quả</button>
+            ) : status === 'active' && (
+              <button className="kiosk-retry-btn" type="button" disabled={scanBusy} onClick={() => void runScan(false)}>Chấm công</button>
+            )}
+            {!scanPending && status === 'blocked' && (
+              <button className="kiosk-retry-btn" type="button" onClick={restartCamera}>Kiểm tra lại thiết bị</button>
+            )}
+          </section>
+        )}
+        {mode === 'demo' && <section
           className={`kiosk-recognition ${recognition?.success ? 'kiosk-recognition--success' : ''}`}
           aria-label="Kết quả nhận diện demo"
         >
@@ -366,10 +487,14 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
               Thử lại nhận diện
             </button>
           )}
-        </section>
+        </section>}
+
+        {mode && !scanPending && (
+          <button className="kiosk-tool-btn" type="button" disabled={scanBusy} onClick={stopMode}>Dừng và đổi chế độ</button>
+        )}
 
         {/* Camera Viewport Area */}
-        <div className="kiosk-viewport-container">
+        <div className="kiosk-viewport-container" hidden={!mode || status === 'blocked' || status === 'checking'}>
           <div className="kiosk-viewport">
             <video
               ref={videoRef}
@@ -440,7 +565,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
         </div>
 
         {/* Camera Toolbar */}
-        <div className="kiosk-toolbar">
+        {mode && status === 'active' && <div className="kiosk-toolbar">
           <div className="kiosk-toolbar-group">
             {devices.length > 1 && (
               <div className="kiosk-device-select-wrapper">
@@ -454,7 +579,8 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
                 <select
                   id="kiosk-camera-select"
                   value={selectedDeviceId}
-                  onChange={(e) => { stopRecognition(); setStatus('requesting'); setVideoResolution(null); setSelectedDeviceId(e.target.value) }}
+                  disabled={scanBusy || scanPending}
+                  onChange={(e) => { stopRecognition(); setStatus(mode === 'attendance' ? 'checking' : 'requesting'); setVideoResolution(null); setSelectedDeviceId(e.target.value) }}
                   className="kiosk-select"
                   aria-label="Chọn thiết bị camera đầu vào"
                 >
@@ -488,6 +614,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
               type="button"
               className="kiosk-tool-btn"
               onClick={restartCamera}
+              disabled={scanBusy || scanPending}
               title="Khởi động lại luồng camera"
               aria-label="Khởi động lại luồng camera"
             >
@@ -497,7 +624,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
               <span>Làm mới camera</span>
             </button>
           </div>
-        </div>
+        </div>}
 
         {/* Instructions for employees */}
         <section className="kiosk-instructions" aria-labelledby="instructions-heading">
@@ -527,7 +654,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             </span>
             <div className="instruction-details">
               <strong>Kiểm tra khung hình</strong>
-              <span>Nhận diện tự động, không lưu chấm công</span>
+              <span>{mode === 'demo' ? 'Nhận diện tự động, không lưu chấm công' : 'Chấm công chỉ được ghi nhận sau khi máy chủ xác nhận'}</span>
             </div>
           </div>
 
@@ -561,7 +688,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             className={`system-status-dot system-status-dot--${status === 'active' ? 'ready' : status === 'requesting' ? 'busy' : 'offline'}`}
             aria-hidden="true"
           />
-          <span>{status === 'active' ? 'Thiết bị sẵn sàng' : status === 'requesting' ? 'Đang chuẩn bị…' : 'Chưa kết nối'}</span>
+          <span>{status === 'active' ? 'Camera đã kết nối' : status === 'requesting' || status === 'checking' ? 'Đang chuẩn bị…' : 'Chưa kết nối'}</span>
         </div>
         <div className="kiosk-meta">
           <span>Solips FaceMark Kiosk</span>

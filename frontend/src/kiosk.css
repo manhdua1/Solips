@@ -179,6 +179,30 @@
   margin-top: 12px;
 }
 
+.kiosk-mode-form {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.kiosk-mode-form input {
+  box-sizing: border-box;
+  width: min(100%, 320px);
+}
+
+.kiosk-mode-form .kiosk-retry-btn {
+  margin-top: 0;
+}
+
+.kiosk-main > .kiosk-tool-btn {
+  margin-bottom: 14px;
+}
+
+.kiosk-root button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 /* Status announcement strip */
 .kiosk-status-strip {
   display: inline-flex;
