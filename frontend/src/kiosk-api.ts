@@ -6,13 +6,37 @@ export type KioskResult = { success: boolean; reason: KioskReason }
 export class KioskError extends Error {
   status: number
   code?: number
-  constructor(message: string, status = 0, code?: number) {
+  retryAfter?: number
+  constructor(message: string, status = 0, code?: number, retryAfter?: number) {
     super(message)
     this.name = 'KioskError'
     this.status = status
     this.code = code
+    this.retryAfter = retryAfter
   }
 }
+
+export function kioskQuotaFailure(response: Response, code: unknown): KioskError | undefined {
+  if (response.status === 429 && code === 1038) {
+    const header = response.headers.get('Retry-After')
+    const seconds = header && /^\d{1,9}$/.test(header) ? Math.max(1, Number(header)) : 60
+    return new KioskError(`Có quá nhiều lượt nhận diện. Hãy đợi ${seconds} giây rồi thử lại.`, 429, 1038, seconds)
+  }
+  if (response.status === 503 && code === 1039) {
+    return new KioskError('Tạm thời không thể xử lý lượt nhận diện. Hãy đợi rồi thử lại; nếu lỗi vẫn còn, hãy báo quản trị viên.', 503, 1039)
+  }
+}
+
+const faceOutages = new Map<number, number>([[1018, 502], [1019, 503], [1020, 504]])
+const faceOutageMessage = 'Dịch vụ nhận diện khuôn mặt tạm thời không khả dụng. Hãy đợi rồi thử lại; nếu lỗi vẫn còn, hãy báo quản trị viên.'
+
+export function faceServiceFailure(status: number, code: unknown): KioskError | undefined {
+  if (typeof code === 'number' && faceOutages.get(code) === status) return new KioskError(faceOutageMessage, status, code)
+}
+
+export const multiFaceMessage = 'Chỉ để một người trong khung hình. Nhờ những người khác bước ra ngoài.'
+export const lightingMessage = 'Nếu mặt bị tối, hãy bật đèn phía trước; tránh ánh sáng chói hoặc ngược sáng.'
+
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const invalid = () => new KioskError('Phản hồi nhận diện không hợp lệ. Vui lòng thử lại.')
 
@@ -38,9 +62,10 @@ export async function recognizeKiosk(image: Blob, signal: AbortSignal, timeoutMs
       redirect: 'error',
     })
     const envelope: unknown = await response.json()
+    controller.signal.throwIfAborted()
     if (!record(envelope) || !Number.isInteger(envelope.code)) throw invalid()
     if (!response.ok || envelope.code !== 1000) {
-      throw new KioskError(`Không thể nhận diện (HTTP ${response.status}, mã ${envelope.code}). Vui lòng thử lại.`, response.status, envelope.code as number)
+      throw faceServiceFailure(response.status, envelope.code) ?? kioskQuotaFailure(response, envelope.code) ?? invalid()
     }
     return parseKioskResult(envelope.result)
   } catch (failure) {

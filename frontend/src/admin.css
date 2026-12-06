@@ -31,6 +31,12 @@
 .table-scroll tbody tr:last-child > * { border-bottom: 0; }
 .row-actions { flex-wrap: nowrap; }
 .row-actions button { white-space: nowrap; }
+.account-row-actions { flex-wrap: wrap; }
+.account-row-actions button { white-space: normal; }
+.accounts-dialog strong { overflow-wrap: anywhere; }
+.accounts-dialog select { min-width: 0; }
+.accounts-load-error { margin-top: 14px; }
+.admin-shell button[aria-disabled='true'], .accounts-dialog button[aria-disabled='true'] { opacity: .6; cursor: default; }
 .status-badge { display: inline-block; padding: 4px 8px; border-radius: 4px; background: #edf0e7; white-space: nowrap; }
 .pagination { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding-top: 22px; font-size: 12px; }
 .pagination label { display: flex; align-items: center; gap: 10px; }

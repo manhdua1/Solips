@@ -1,5 +1,6 @@
 package com.pandora.coreservice.security;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.ApiResponse;
 import com.pandora.coreservice.exception.ErrorCode;
 import jakarta.servlet.ServletException;
@@ -26,6 +27,7 @@ public class JwtAuthenticationEntryPoint implements AuthenticationEntryPoint {
     @Override
     public void commence(HttpServletRequest request, HttpServletResponse response,
                          AuthenticationException authException) throws IOException, ServletException {
+        SecurityAudit.accessDenied(request);
         delegate.commence(request, response, authException);
 
         ErrorCode errorCode = ErrorCode.UNAUTHENTICATED;

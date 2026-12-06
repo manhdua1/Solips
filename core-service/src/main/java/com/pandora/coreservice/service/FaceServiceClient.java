@@ -29,6 +29,9 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 
@@ -87,10 +90,46 @@ public class FaceServiceClient {
     }
 
     public FaceEmbeddingResult embedEnrollmentImage(byte[] imageBytes, String filename, String contentType) {
-        validateInputImage(imageBytes, contentType);
+        return toEmbedding(requestEmbedding(imageBytes, filename, contentType, ENROLLMENT_EMBED_PATH));
+    }
+
+    public record AttendanceInference(FaceEmbeddingResult embedding, double livenessScore,
+                                      String frameSha256, String policyFingerprint) {}
+
+    public AttendanceInference inferAttendance(MultipartFile image, String expectedPolicy) {
+        byte[] bytes;
+        try {
+            bytes = image.getBytes();
+        } catch (IOException e) {
+            throw new AppException(ErrorCode.INVALID_REQUEST);
+        }
+        var response = requestEmbedding(bytes, "frame", image.getContentType(), "/attendance/infer");
+        Double score = response.getLivenessScore();
+        String frameHash;
+        try {
+            frameHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+        if (!expectedPolicy.equals(response.getPolicyFingerprint()) || !frameHash.equals(response.getFrameSha256())
+                || score == null || !Double.isFinite(score) || score < 0 || score > 1
+                || response.getModelId() == null || response.getModelId().isBlank()
+                || response.getModelVersion() == null || !response.getModelVersion().matches("[0-9a-f]{64}")
+                || response.getPreprocessingVersion() == null || response.getPreprocessingVersion().isBlank()) {
+            throw new AppException(ErrorCode.UPSTREAM_FACE_SERVICE_ERROR);
+        }
+        return new AttendanceInference(toEmbedding(response), score, frameHash, expectedPolicy);
+    }
+
+    private FaceEmbedUpstreamResponse requestEmbedding(byte[] imageBytes, String filename, String contentType, String path) {
+        boolean attendance = !ENROLLMENT_EMBED_PATH.equals(path);
+        validateInputImage(imageBytes, contentType, attendance);
         String normalizedContentType = contentType.toLowerCase().split(";")[0].trim();
 
         String secretKey = resolveServiceSecret();
+        if (attendance && secretKey.isBlank()) {
+            throw new AppException(ErrorCode.FACE_SERVICE_UNAVAILABLE);
+        }
 
         ByteArrayResource resource = new ByteArrayResource(imageBytes) {
             @Override
@@ -109,7 +148,7 @@ public class FaceServiceClient {
         FaceEmbedUpstreamResponse response;
         try {
             response = restClient.post()
-                    .uri(ENROLLMENT_EMBED_PATH)
+                    .uri(path)
                     .contentType(MediaType.MULTIPART_FORM_DATA)
                     .accept(MediaType.APPLICATION_JSON)
                     .headers(headers -> {
@@ -138,7 +177,10 @@ public class FaceServiceClient {
         }
 
         validateEmbeddingResponse(response);
+        return response;
+    }
 
+    private FaceEmbeddingResult toEmbedding(FaceEmbedUpstreamResponse response) {
         byte[] embeddingBytes = FaceEmbeddingResult.floatsToBytes(response.getEmbedding());
 
         return FaceEmbeddingResult.builder()
@@ -164,7 +206,7 @@ public class FaceServiceClient {
     }
 
     public FaceQualityCheckResponse checkFaceQuality(byte[] imageBytes, String filename, String contentType) {
-        validateInputImage(imageBytes, contentType);
+        validateInputImage(imageBytes, contentType, false);
         String normalizedContentType = contentType.toLowerCase().split(";")[0].trim();
 
         String secretKey = resolveServiceSecret();
@@ -218,7 +260,7 @@ public class FaceServiceClient {
         return response;
     }
 
-    private void validateInputImage(byte[] imageBytes, String contentType) {
+    private void validateInputImage(byte[] imageBytes, String contentType, boolean attendance) {
         if (imageBytes == null || imageBytes.length == 0) {
             throw new AppException(ErrorCode.UNSUPPORTED_MEDIA_TYPE);
         }
@@ -238,7 +280,7 @@ public class FaceServiceClient {
         }
 
         String normalizedType = contentType.toLowerCase().split(";")[0].trim();
-        if (!ALLOWED_CONTENT_TYPES.contains(normalizedType)) {
+        if (!ALLOWED_CONTENT_TYPES.contains(normalizedType) && !(attendance && "image/webp".equals(normalizedType))) {
             throw new AppException(ErrorCode.UNSUPPORTED_MEDIA_TYPE);
         }
     }
@@ -346,6 +388,8 @@ public class FaceServiceClient {
                 throw new AppException(ErrorCode.IMAGE_BLURRY);
             } else if ("ILLUMINATION_POOR".equalsIgnoreCase(detail)) {
                 throw new AppException(ErrorCode.ILLUMINATION_POOR);
+            } else if ("LIVENESS_REJECTED".equals(detail)) {
+                throw new AppException(ErrorCode.LIVENESS_REJECTED);
             } else {
                 throw new AppException(ErrorCode.UPSTREAM_FACE_SERVICE_ERROR);
             }

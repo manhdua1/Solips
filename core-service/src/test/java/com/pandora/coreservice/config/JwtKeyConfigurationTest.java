@@ -1,5 +1,6 @@
 package com.pandora.coreservice.config;
 
+import com.pandora.coreservice.repo.UserRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -15,7 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class JwtKeyConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
-            .withUserConfiguration(SecurityConfig.class);
+            .withUserConfiguration(SecurityConfig.class)
+            .withBean(UserRepository.class, () -> org.mockito.Mockito.mock(UserRepository.class));
 
     private static final String VALID_KEY_BASE64 = Base64.getEncoder()
             .encodeToString("01234567890123456789012345678901".getBytes(StandardCharsets.UTF_8));

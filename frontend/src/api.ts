@@ -1,5 +1,11 @@
-import type { Session } from './session.ts'
+import type { Role, Session } from './session.ts'
 import { expiredNotice } from './session.ts'
+
+export const accountRoles = ['Admin', 'Manager', 'Employee'] as const satisfies readonly Role[]
+export interface Account { id: string; username: string; role: Role; enabled: boolean; employeeId: string | null; isSelf: boolean }
+export type CreateAccount = Pick<Account, 'username' | 'role'> & { password: string; employeeId?: string }
+export type AccountPatch = Partial<Pick<Account, 'role' | 'enabled'>>
+interface EmployeeLink { userId: string; employeeId: string | null }
 
 export type Resource = 'employees' | 'departments'
 export type EmployeeStatus = 'ACTIVE' | 'INACTIVE' | 'RESIGNED'
@@ -44,6 +50,10 @@ const faceErrors: Record<number, string> = {
 const invalid = () => new ApiError('Phản hồi hệ thống không hợp lệ. Vui lòng thử lại.')
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 const nullableId = (value: unknown) => value == null || typeof value === 'string'
+function pageResult<T>(data: unknown, page: number, size: number, parse: (item: unknown) => T): Page<T> {
+  if (!record(data) || !Array.isArray(data.content) || !['page', 'size', 'totalElements', 'totalPages'].every((key) => typeof data[key] === 'number' && Number.isSafeInteger(data[key]) && Number(data[key]) >= 0) || data.page !== page || data.size !== size || data.content.length > size) throw invalid()
+  return { ...data, content: data.content.map(parse) } as unknown as Page<T>
+}
 function entity<K extends Resource>(kind: K, value: unknown): Entities[K] {
   if (!record(value) || typeof value.id !== 'string' || !value.id) throw invalid()
   if (kind === 'employees') {
@@ -55,16 +65,52 @@ function entity<K extends Resource>(kind: K, value: unknown): Entities[K] {
   if (typeof value.name !== 'string' || !nullableId(value.managerId)) throw invalid()
   return { ...value, managerId: value.managerId ?? null } as unknown as Entities[K]
 }
+function account(value: unknown): Account {
+  if (!record(value) || typeof value.id !== 'string' || !value.id || typeof value.username !== 'string' || !value.username || !accountRoles.some((role) => role === value.role) || typeof value.enabled !== 'boolean' || typeof value.isSelf !== 'boolean' || (value.employeeId !== null && (typeof value.employeeId !== 'string' || !value.employeeId))) throw invalid()
+  const { id, username, role, enabled, employeeId, isSelf } = value as unknown as Account
+  return { id, username, role, enabled, employeeId, isSelf }
+}
+function employeeLink(value: unknown, id: string): EmployeeLink {
+  if (!record(value) || value.userId !== id || (value.employeeId !== null && (typeof value.employeeId !== 'string' || !value.employeeId))) throw invalid()
+  return { userId: id, employeeId: value.employeeId }
+}
+function createAccountsClient(request: (path: string, method: string, signal?: AbortSignal, body?: unknown, noResult?: boolean) => Promise<unknown>) {
+  const users = 'admin/users'
+  const userPath = (id: string) => `${users}/${encodeURIComponent(id)}`
+  const linkPath = (id: string) => `${userPath(id)}/employee-link`
+  return {
+    async list(page: number, size: number, signal?: AbortSignal) {
+      return pageResult(await request(`${users}?page=${page}&size=${size}`, 'GET', signal), page, size, account)
+    },
+    async create(input: CreateAccount, signal?: AbortSignal) {
+      return account(await request(users, 'POST', signal, input))
+    },
+    async patch(id: string, input: AccountPatch, signal?: AbortSignal) {
+      const result = account(await request(userPath(id), 'PATCH', signal, input))
+      if (result.id !== id) throw invalid()
+      return result
+    },
+    async resetPassword(id: string, newPassword: string, signal?: AbortSignal) {
+      await request(`${userPath(id)}/password`, 'PUT', signal, { newPassword }, true)
+    },
+    async getLink(id: string, signal?: AbortSignal) {
+      return employeeLink(await request(linkPath(id), 'GET', signal), id)
+    },
+    async setLink(id: string, employeeId: string | null, signal?: AbortSignal) {
+      return employeeLink(await request(linkPath(id), employeeId === null ? 'DELETE' : 'PUT', signal, employeeId === null ? undefined : { employeeId }), id)
+    },
+  }
+}
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : 'Không thể hoàn tất yêu cầu. Vui lòng thử lại.'
 }
 export function createClient(session: Session, onUnauthorized: (notice: string) => void) {
-  async function request(path: string, method: string, signal?: AbortSignal, body?: unknown, noResult = false, timeout = 15000): Promise<unknown> {
+  async function request(path: string, method: string, signal?: AbortSignal, body?: unknown, noResult = false, timeout = 15000, media?: string): Promise<unknown> {
     signal?.throwIfAborted()
     if (Date.now() >= session.expiresAt) { onUnauthorized(expiredNotice); throw new ApiError(expiredNotice, 401) }
     let response: Response
     try {
-      response = await fetch(`/api/${path}`, { method, credentials: 'omit', cache: 'no-store', headers: { Accept: 'application/json', Authorization: `Bearer ${session.accessToken}`, ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) })
+      response = await fetch(`/api/${path}`, { method, credentials: 'omit', cache: 'no-store', headers: { Accept: media ?? 'application/json', Authorization: `Bearer ${session.accessToken}`, ...(body === undefined || body instanceof FormData ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout) })
     } catch (error) {
       signal?.throwIfAborted()
       throw new ApiError(error instanceof DOMException && error.name === 'TimeoutError' ? 'Yêu cầu quá thời gian. Vui lòng thử lại.' : 'Không thể kết nối đến hệ thống. Vui lòng thử lại.')
@@ -75,9 +121,21 @@ export function createClient(session: Session, onUnauthorized: (notice: string) 
     if (!response.ok) {
       let failure: unknown
       try { failure = await response.json() } catch { /* Use sanitized HTTP fallback. */ }
-      if (record(failure) && typeof failure.code === 'number' && faceErrors[failure.code]) throw new ApiError(faceErrors[failure.code], response.status, failure.code)
-      const messages: Record<number, string> = { 400: 'Dữ liệu không hợp lệ. Vui lòng kiểm tra các trường.', 404: 'Bản ghi không còn tồn tại. Hãy tải lại danh sách.', 409: 'Dữ liệu bị trùng hoặc vừa thay đổi. Hãy kiểm tra và thử lại.', 429: 'Có quá nhiều yêu cầu. Vui lòng thử lại sau.' }
+      if (record(failure) && typeof failure.code === 'number') {
+        if (faceErrors[failure.code]) throw new ApiError(faceErrors[failure.code], response.status, failure.code)
+        if (failure.code === 1037 && response.status === 409 && method === 'DELETE' && path.startsWith('employees/')) {
+          throw new ApiError('Nhân viên đang liên kết với tài khoản. Hãy gỡ liên kết trong mục Tài khoản trước khi xóa.', 409, failure.code)
+        }
+      }
+      const messages: Record<number, string> = { 400: 'Dữ liệu không hợp lệ. Vui lòng kiểm tra các trường.', 404: 'Bản ghi không còn tồn tại. Hãy tải lại danh sách.', 409: 'Dữ liệu bị trùng hoặc vừa thay đổi. Hãy kiểm tra và thử lại.', 422: 'Báo cáo vượt giới hạn 10.000 dòng. Hãy lọc theo nhân viên.', 429: 'Có quá nhiều yêu cầu. Vui lòng thử lại sau.' }
       throw new ApiError(messages[response.status] ?? 'Không thể hoàn tất yêu cầu. Vui lòng thử lại.', response.status)
+    }
+    if (response.status === 204 && noResult) return
+    if (media) {
+      if (response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== media) throw invalid()
+      const file = await response.blob()
+      signal?.throwIfAborted()
+      return file
     }
     let data: unknown
     try { data = await response.json() } catch { throw invalid() }
@@ -91,6 +149,13 @@ export function createClient(session: Session, onUnauthorized: (notice: string) 
   }
   const facePath = (id: string) => `employees/${encodeURIComponent(id)}/face`
   return {
+    adminAccounts: createAccountsClient(request),
+    async attendance<T>(path: string, method = 'GET', signal?: AbortSignal, body?: unknown, noResult = false) {
+      return await request(path, method, signal, body, noResult) as T
+    },
+    async attendanceFile(path: string, media: string, signal?: AbortSignal) {
+      return await request(path, 'GET', signal, undefined, false, 45000, media) as Blob
+    },
     async faceStatus(id: string, signal?: AbortSignal) { return faceStatus(await request(facePath(id), 'GET', signal), id) },
     async faceQuality(id: string, image: Blob, signal?: AbortSignal) {
       if (image.type !== 'image/jpeg' || !image.size || image.size > 2 * 1024 * 1024) throw new ApiError('Cần ảnh JPEG tối đa 2 MiB.', 400)
@@ -108,8 +173,7 @@ export function createClient(session: Session, onUnauthorized: (notice: string) 
     async deleteFace(id: string, expectedRevision: number, signal?: AbortSignal) { return faceStatus(await request(facePath(id), 'DELETE', signal, { expectedRevision }, false, 45000), id) },
     async list<K extends Resource>(kind: K, page: number, size: number, signal?: AbortSignal): Promise<Page<Entities[K]>> {
       const data = await request(`${kind}?page=${page}&size=${size}`, 'GET', signal)
-      if (!record(data) || !Array.isArray(data.content) || !['page', 'size', 'totalElements', 'totalPages'].every((key) => typeof data[key] === 'number' && Number.isSafeInteger(data[key]) && Number(data[key]) >= 0) || data.page !== page || data.size !== size || data.content.length > size) throw invalid()
-      return { ...data, content: data.content.map((item) => entity(kind, item)) } as unknown as Page<Entities[K]>
+      return pageResult(data, page, size, (item) => entity(kind, item))
     },
     async all<K extends Resource>(kind: K, signal?: AbortSignal): Promise<Entities[K][]> {
       const result: Entities[K][] = []

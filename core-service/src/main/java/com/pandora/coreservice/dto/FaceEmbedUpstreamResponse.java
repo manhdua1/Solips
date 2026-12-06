@@ -16,6 +16,9 @@ import java.util.List;
 @AllArgsConstructor
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class FaceEmbedUpstreamResponse {
+    private String frameSha256;
+    private Double livenessScore;
+    private String policyFingerprint;
 
     private List<Float> embedding;
     private Integer dimension;

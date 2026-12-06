@@ -1,7 +1,7 @@
 package com.pandora.coreservice.service;
 
 import com.pandora.coreservice.config.FaceProperties;
-import com.pandora.coreservice.dto.FaceCandidateSampleDto;
+import com.pandora.coreservice.repo.StoredFaceSample;
 import com.pandora.coreservice.dto.FaceEmbeddingResult;
 import com.pandora.coreservice.dto.KioskRecognitionResult;
 import com.pandora.coreservice.exception.AppException;
@@ -42,6 +42,7 @@ class KioskRecognitionServiceTest {
 
     private FaceProperties faceProperties;
     private KioskRecognitionService service;
+    private final FaceEmbeddingCipher cipher = FaceEmbeddingCipherTest.cipher();
 
     private static final int DIM = 512;
     private static final String MODEL_ID = "buffalo_l";
@@ -57,8 +58,16 @@ class KioskRecognitionServiceTest {
         service = new KioskRecognitionService(
                 faceServiceClient,
                 employeeFaceSampleRepository,
-                faceProperties
+                faceProperties,
+                cipher
         );
+    }
+
+    private StoredFaceSample encrypted(UUID employeeId, byte[] bytes, int dimension, String model,
+                                       String version, String preprocessing) {
+        var row = new StoredFaceSample(UUID.randomUUID(), UUID.randomUUID(), employeeId, 0, null,
+                dimension, model, version, preprocessing);
+        return FaceEmbeddingCipherTest.withBlob(row, cipher.seal(row, bytes));
     }
 
     private static byte[] createVectorBytes(float... initialValues) {
@@ -207,33 +216,29 @@ class KioskRecognitionServiceTest {
     }
 
     @Test
-    @DisplayName("Corrupt and incompatible candidate samples are skipped; if all skipped, returns NO_ENROLLED_SAMPLES")
-    void testCorruptAndIncompatibleCandidatesSkipped() {
+    @DisplayName("Authenticated incompatible and unusable vectors are skipped")
+    void testAuthenticatedIncompatibleCandidatesSkipped() {
         MockMultipartFile file = new MockMultipartFile("image", "test.jpg", "image/jpeg", new byte[]{1, 2});
         when(faceServiceClient.embedEnrollmentImage(file)).thenReturn(createMockProbeResult(createProbeEmbedding(1.0f)));
 
         UUID emp1 = UUID.randomUUID();
 
-        // 1. Wrong dimension
-        FaceCandidateSampleDto wrongDim = new FaceCandidateSampleDto(emp1, createVectorBytes(1.0f), 256, MODEL_ID, MODEL_VER, PREPROC_VER);
         // 2. Wrong modelId
-        FaceCandidateSampleDto wrongModel = new FaceCandidateSampleDto(emp1, createVectorBytes(1.0f), DIM, "other_model", MODEL_VER, PREPROC_VER);
+        StoredFaceSample wrongModel = encrypted(emp1, createVectorBytes(1.0f), DIM, "other_model", MODEL_VER, PREPROC_VER);
         // 3. Wrong modelVersion
-        FaceCandidateSampleDto wrongVer = new FaceCandidateSampleDto(emp1, createVectorBytes(1.0f), DIM, MODEL_ID, "different_hash", PREPROC_VER);
+        StoredFaceSample wrongVer = encrypted(emp1, createVectorBytes(1.0f), DIM, MODEL_ID, "different_hash", PREPROC_VER);
         // 4. Wrong preprocessing
-        FaceCandidateSampleDto wrongPrep = new FaceCandidateSampleDto(emp1, createVectorBytes(1.0f), DIM, MODEL_ID, MODEL_VER, "prep-v2");
-        // 5. Corrupt byte length
-        FaceCandidateSampleDto truncatedBytes = new FaceCandidateSampleDto(emp1, new byte[]{1, 2, 3}, DIM, MODEL_ID, MODEL_VER, PREPROC_VER);
+        StoredFaceSample wrongPrep = encrypted(emp1, createVectorBytes(1.0f), DIM, MODEL_ID, MODEL_VER, "prep-v2");
         // 6. All zero vector
-        FaceCandidateSampleDto allZero = new FaceCandidateSampleDto(emp1, new byte[DIM * Float.BYTES], DIM, MODEL_ID, MODEL_VER, PREPROC_VER);
+        StoredFaceSample allZero = encrypted(emp1, new byte[DIM * Float.BYTES], DIM, MODEL_ID, MODEL_VER, PREPROC_VER);
         // 7. NaN in vector
         ByteBuffer nanBuf = ByteBuffer.allocate(DIM * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
         nanBuf.putFloat(Float.NaN);
         for (int i = 1; i < DIM; i++) nanBuf.putFloat(0.5f);
-        FaceCandidateSampleDto nanVector = new FaceCandidateSampleDto(emp1, nanBuf.array(), DIM, MODEL_ID, MODEL_VER, PREPROC_VER);
+        StoredFaceSample nanVector = encrypted(emp1, nanBuf.array(), DIM, MODEL_ID, MODEL_VER, PREPROC_VER);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                wrongDim, wrongModel, wrongVer, wrongPrep, truncatedBytes, allZero, nanVector
+                wrongModel, wrongVer, wrongPrep, allZero, nanVector
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -271,10 +276,10 @@ class KioskRecognitionServiceTest {
         byte[] bytesB = createVectorBytes(0.70f, 0.7141428f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(empA, bytesA1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(empA, bytesA2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(empA, bytesA3, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(empB, bytesB, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(empA, bytesA1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(empA, bytesA2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(empA, bytesA3, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(empB, bytesB, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -300,7 +305,7 @@ class KioskRecognitionServiceTest {
         byte[] bytes = createVectorBytes(0.50f, 0.8660254f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(emp, bytes, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(emp, bytes, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -319,7 +324,7 @@ class KioskRecognitionServiceTest {
         byte[] bytes = createVectorBytes(0.45f, 0.8930285f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(emp, bytes, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(emp, bytes, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -345,8 +350,8 @@ class KioskRecognitionServiceTest {
         byte[] b2 = createVectorBytes(0.30f, 0.953939f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -368,8 +373,8 @@ class KioskRecognitionServiceTest {
         byte[] b2 = createVectorBytes(0.75f, 0.6614378f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -391,8 +396,8 @@ class KioskRecognitionServiceTest {
         byte[] b2 = createVectorBytes(0.85f, 0.52678f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
@@ -414,12 +419,23 @@ class KioskRecognitionServiceTest {
         byte[] b2 = createVectorBytes(0.72f, 0.693974f);
 
         when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(
-                new FaceCandidateSampleDto(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
-                new FaceCandidateSampleDto(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
+                encrypted(emp1, b1, DIM, MODEL_ID, MODEL_VER, PREPROC_VER),
+                encrypted(emp2, b2, DIM, MODEL_ID, MODEL_VER, PREPROC_VER)
         ));
 
         KioskRecognitionResult result = service.recognize(file);
         assertThat(result.isSuccess()).isTrue();
         assertThat(result.getReason()).isEqualTo("MATCHED");
+    }
+    @Test
+    void tamperedIncompatibleCandidateFailsClosedEvenWithAValidMatch() {
+        UUID employeeId = UUID.randomUUID();
+        var valid = encrypted(employeeId, createVectorBytes(1.0f), DIM, MODEL_ID, MODEL_VER, PREPROC_VER);
+        var incompatible = encrypted(UUID.randomUUID(), createVectorBytes(1.0f), DIM, "different", MODEL_VER, PREPROC_VER);
+        incompatible.embedding()[incompatible.embedding().length - 1] ^= 1;
+        when(employeeFaceSampleRepository.findActiveCandidateSamples()).thenReturn(List.of(valid, incompatible));
+        assertThatThrownBy(() -> service.match(createMockProbeResult(createProbeEmbedding(1.0f))))
+                .isInstanceOfSatisfying(AppException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FACE_SERVICE_UNAVAILABLE));
     }
 }

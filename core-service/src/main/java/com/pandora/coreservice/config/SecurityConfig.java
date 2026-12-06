@@ -1,12 +1,20 @@
 package com.pandora.coreservice.config;
 
+import com.pandora.coreservice.audit.SecurityAudit;
+import com.pandora.coreservice.dto.DeviceDto;
+import com.pandora.coreservice.repo.UserRepository;
+import com.pandora.coreservice.security.AccountSession;
 import com.pandora.coreservice.security.JwtAccessDeniedHandler;
 import com.pandora.coreservice.security.JwtAuthenticationEntryPoint;
+import com.pandora.coreservice.security.LoginRequestLimitFilter;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -22,6 +30,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -92,15 +101,20 @@ public class SecurityConfig {
     }
 
     @Bean
-    public JwtAuthenticationConverter jwtAuthenticationConverter() {
+    public JwtAuthenticationConverter jwtAuthenticationConverter(UserRepository users) {
         JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
-            Object roleClaim = jwt.getClaim("role");
-            if (roleClaim instanceof String roleStr && !roleStr.isBlank()) {
-                String authority = roleStr.startsWith("ROLE_") ? roleStr : "ROLE_" + roleStr;
-                return List.of(new SimpleGrantedAuthority(authority));
+            AccountSession session = AccountSession.from(jwt);
+            try {
+                var account = users.findSessionById(session.userId()).orElseThrow(AccountSession::invalid);
+                if (!account.getEnabled() || account.getSessionVersion() != session.version()
+                        || account.getRole() == null) {
+                    throw AccountSession.invalid();
+                }
+                return List.of(new SimpleGrantedAuthority("ROLE_" + account.getRole().name()));
+            } catch (DataAccessException ex) {
+                throw AccountSession.invalid();
             }
-            return List.of();
         });
         return converter;
     }
@@ -117,10 +131,18 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
+        configuration.setExposedHeaders(List.of(HttpHeaders.RETRY_AFTER, SecurityAudit.CORRELATION_HEADER));
         configuration.setAllowCredentials(false);
         configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+        CorsConfiguration kioskConfiguration = new CorsConfiguration(configuration);
+        kioskConfiguration.setAllowedHeaders(List.of("Content-Type", "Accept", DeviceDto.KEY_HEADER));
+        source.registerCorsConfiguration("/api/kiosk/attendance", kioskConfiguration);
+        source.registerCorsConfiguration("/api/kiosk/attendance/**", kioskConfiguration);
+        CorsConfiguration accountConfiguration = new CorsConfiguration(configuration);
+        accountConfiguration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
+        source.registerCorsConfiguration("/api/admin/users/{id}", accountConfiguration);
         source.registerCorsConfiguration("/api/**", configuration);
         return source;
     }
@@ -129,9 +151,13 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    JwtAuthenticationEntryPoint entryPoint,
                                                    JwtAccessDeniedHandler accessDeniedHandler,
-                                                   JwtAuthenticationConverter jwtAuthenticationConverter) throws Exception {
+                                                   JwtAuthenticationConverter jwtAuthenticationConverter,
+                                                   ObjectProvider<SecurityRequestLimits> limits,
+                                                   ObjectProvider<ObjectMapper> mapper) throws Exception {
         http
                 .cors(Customizer.withDefaults())
+                .addFilterBefore(new LoginRequestLimitFilter(limits, mapper.getIfAvailable(ObjectMapper::new)),
+                        BearerTokenAuthenticationFilter.class)
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)
@@ -140,8 +166,21 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST, "/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/kiosk/recognize").permitAll()
+                        // Only these handlers authenticate with a kiosk key rather than a user JWT.
+                        .requestMatchers(HttpMethod.GET, "/api/kiosk/attendance/status",
+                            "/api/kiosk/attendance/result/{requestId}", "/api/kiosk/attendance/pin/result/{id}").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/kiosk/attendance", "/api/kiosk/attendance/scan",
+                            "/api/kiosk/attendance/pin").permitAll()
+                        .requestMatchers("/api/admin/devices", "/api/admin/devices/**",
+                            "/api/admin/attendance/**", "/api/admin/users", "/api/admin/users/**").hasRole("Admin")
+                        .requestMatchers("/api/manager/attendance/**").hasRole("Manager")
+                        .requestMatchers("/api/attendance/me/corrections", "/api/attendance/me/corrections/**",
+                            "/api/attendance/me/assignments").hasRole("Employee")
                         .requestMatchers("/api/employees", "/api/employees/**").hasRole("Admin")
                         .requestMatchers("/api/departments", "/api/departments/**").hasRole("Admin")
+                        .requestMatchers("/api/admin/shifts", "/api/admin/shifts/{id}",
+                            "/api/admin/assignments", "/api/admin/assignments/{id}",
+                            "/api/admin/holidays", "/api/admin/holidays/{id}").hasRole("Admin")
                         .anyRequest().authenticated()
                 )
                 .oauth2ResourceServer(oauth2 -> oauth2

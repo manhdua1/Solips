@@ -30,6 +30,7 @@ public class JwtService {
         Instant now = Instant.now();
         JwtClaimsSet.Builder claimsBuilder = JwtClaimsSet.builder()
                 .subject(userId.toString())
+                .claim(AccountSession.VERSION_CLAIM, user.getSessionVersion())
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(TOKEN_EXPIRY_SECONDS));
 

@@ -11,6 +11,9 @@
 # IDE configuration
 .idea/
 .vscode/
+!/.vscode/
+/.vscode/*
+!/.vscode/mcp.json
 *.iml
 *.ipr
 *.iws

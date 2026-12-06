@@ -1,6 +1,8 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.security.SecurityRequestLimits;
+import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.exception.GlobalExceptionHandler;
 import com.pandora.coreservice.security.JwtService;
 import com.pandora.coreservice.service.AuthService;
@@ -37,6 +39,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CorsSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class CorsSecurityMvcTest {
+    @MockitoBean private SecurityRequestLimits limits;
+    @MockitoBean
+    private UserRepository userRepository;
+
 
     public static final String TEST_SIGNING_KEY_BASE64 = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
 
@@ -193,6 +199,16 @@ class CorsSecurityMvcTest {
     // --- 5. Disallowed Methods and Headers Rejected with 403 ---
 
     @Test
+    void allowsPatchPreflightForAccountUpdates() throws Exception {
+        mockMvc.perform(options("/api/admin/users/00000000-0000-0000-0000-000000000001")
+                        .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "PATCH")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"));
+    }
+
+    @Test
     @DisplayName("Preflight OPTIONS with disallowed method (PATCH) returns 403 without Allow-Origin header")
     void testDisallowedMethodRejected() throws Exception {
         mockMvc.perform(options("/api/auth/login")
@@ -256,6 +272,7 @@ class CorsSecurityMvcTest {
     void testCorsConfigurationSourcePropertyOverrideViaContextRunner() {
         new org.springframework.boot.test.context.runner.WebApplicationContextRunner()
                 .withUserConfiguration(SecurityConfig.class)
+                .withBean(UserRepository.class, () -> org.mockito.Mockito.mock(UserRepository.class))
                 .withPropertyValues(
                         "JWT_SIGNING_KEY=" + TEST_SIGNING_KEY_BASE64,
                         "app.cors.allowed-origins=http://custom-frontend.example.com,http://another.example.com:3000"

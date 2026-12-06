@@ -11,7 +11,6 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
-import lombok.AllArgsConstructor;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
@@ -21,7 +20,6 @@ import java.util.UUID;
 
 @Getter
 @Setter
-@AllArgsConstructor
 @NoArgsConstructor
 @Entity
 @Table(name = "employees")
@@ -54,6 +52,26 @@ public class Employee {
 
     @Column(name = "face_revision", nullable = false)
     private Long faceRevision = 0L;
+
+    @Column(length = 60)
+    private String attendancePinHash;
+
+    @Column(nullable = false, columnDefinition = "integer default 0")
+    private int attendancePinAttempts;
+
+    private Long attendancePinWindow;
+
+    public Employee(UUID id, String code, String fullName, String email, Department department,
+                    EmployeeStatus status, Instant deletedAt, Long faceRevision) {
+        this.id = id;
+        this.code = code;
+        this.fullName = fullName;
+        this.email = email;
+        this.department = department;
+        this.status = status;
+        this.deletedAt = deletedAt;
+        this.faceRevision = faceRevision;
+    }
 
     public Employee(UUID id, String code, String fullName, String email, Department department, EmployeeStatus status, Instant deletedAt) {
         this(id, code, fullName, email, department, status, deletedAt, 0L);

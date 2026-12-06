@@ -1,7 +1,7 @@
 package com.pandora.coreservice.service;
 
 import com.pandora.coreservice.config.FaceProperties;
-import com.pandora.coreservice.dto.FaceCandidateSampleDto;
+import com.pandora.coreservice.repo.StoredFaceSample;
 import com.pandora.coreservice.dto.FaceEmbeddingResult;
 import com.pandora.coreservice.dto.KioskRecognitionResult;
 import com.pandora.coreservice.exception.AppException;
@@ -14,7 +14,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import java.util.Comparator;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -27,6 +27,7 @@ public class KioskRecognitionService {
     private final FaceServiceClient faceServiceClient;
     private final EmployeeFaceSampleRepository employeeFaceSampleRepository;
     private final FaceProperties faceProperties;
+    private final FaceEmbeddingCipher faceEmbeddingCipher;
 
     public KioskRecognitionResult recognize(MultipartFile image) {
         FaceEmbeddingResult probeResult;
@@ -49,9 +50,26 @@ public class KioskRecognitionService {
 
     @Transactional(readOnly = true)
     public KioskRecognitionResult matchCandidateSamples(FaceEmbeddingResult probeResult) {
-        List<FaceCandidateSampleDto> candidates = employeeFaceSampleRepository.findActiveCandidateSamples();
+        Match match = match(probeResult);
+        return new KioskRecognitionResult(match.employeeId() != null, match.reason());
+    }
+
+    record Match(UUID employeeId, double score, String reason) {}
+
+    @Transactional(readOnly = true)
+    public Match match(FaceEmbeddingResult probeResult) {
+        try {
+            return matchEncryptedSamples(probeResult);
+        } catch (FaceEmbeddingCipher.StorageException ex) {
+            throw new AppException(ErrorCode.FACE_SERVICE_UNAVAILABLE);
+        }
+    }
+
+    private Match matchEncryptedSamples(FaceEmbeddingResult probeResult) {
+        faceEmbeddingCipher.requireConfigured();
+        List<StoredFaceSample> candidates = employeeFaceSampleRepository.findActiveCandidateSamples();
         if (candidates == null || candidates.isEmpty()) {
-            return new KioskRecognitionResult(false, "NO_ENROLLED_SAMPLES");
+            return new Match(null, 0, "NO_ENROLLED_SAMPLES");
         }
 
         int liveDim = probeResult.getDimension();
@@ -66,60 +84,31 @@ public class KioskRecognitionService {
 
         Map<UUID, Double> employeeScores = new HashMap<>();
 
-        for (FaceCandidateSampleDto candidate : candidates) {
-            if (candidate.getEmployeeId() == null || candidate.getEmbedding() == null) {
-                continue;
-            }
-            if (candidate.getDimension() != liveDim) {
-                continue;
-            }
-            if (liveModelId != null && !liveModelId.equalsIgnoreCase(candidate.getModelId())) {
-                continue;
-            }
-            if (liveModelVersion != null && !liveModelVersion.equalsIgnoreCase(candidate.getModelVersion())) {
-                continue;
-            }
-            if (livePrepVersion != null && !livePrepVersion.equalsIgnoreCase(candidate.getPreprocessingVersion())) {
-                continue;
-            }
-            byte[] bytes = candidate.getEmbedding();
-            if (bytes.length != liveDim * Float.BYTES) {
-                continue;
-            }
-
-            ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            float[] sampleVector = new float[liveDim];
-            boolean hasNonFinite = false;
-            boolean allZero = true;
-
-            for (int i = 0; i < liveDim; i++) {
-                float val = buffer.getFloat();
-                if (!Float.isFinite(val)) {
-                    hasNonFinite = true;
-                    break;
+        for (StoredFaceSample candidate : candidates) {
+            // Authenticate metadata even on incompatible samples before relying on it.
+            byte[] bytes = faceEmbeddingCipher.open(candidate);
+            try {
+                if (candidate.dimension() != liveDim
+                        || (liveModelId != null && !liveModelId.equalsIgnoreCase(candidate.modelId()))
+                        || (liveModelVersion != null && !liveModelVersion.equalsIgnoreCase(candidate.modelVersion()))
+                        || (livePrepVersion != null && !livePrepVersion.equalsIgnoreCase(candidate.preprocessingVersion()))) {
+                    continue;
                 }
-                if (val != 0.0f) {
-                    allZero = false;
+                double sim = scoreCandidate(probeEmbedding, bytes);
+                if (Double.isFinite(sim)) {
+                    employeeScores.merge(candidate.employeeId(), sim, Math::max);
                 }
-                sampleVector[i] = val;
-            }
-
-            if (hasNonFinite || allZero) {
-                continue;
-            }
-
-            double sim = computeCosineSimilarity(probeEmbedding, sampleVector);
-            if (Double.isFinite(sim)) {
-                employeeScores.merge(candidate.getEmployeeId(), sim, Math::max);
+            } finally {
+                Arrays.fill(bytes, (byte) 0);
             }
         }
 
         if (employeeScores.isEmpty()) {
-            return new KioskRecognitionResult(false, "NO_ENROLLED_SAMPLES");
+            return new Match(null, 0, "NO_ENROLLED_SAMPLES");
         }
 
-        List<Double> rankedScores = employeeScores.values().stream()
-                .sorted(Comparator.reverseOrder())
+        var rankedScores = employeeScores.entrySet().stream()
+            .sorted(Map.Entry.<UUID, Double>comparingByValue().reversed())
                 .toList();
 
         double minScore = 0.50;
@@ -128,27 +117,41 @@ public class KioskRecognitionService {
             minScore = faceProperties.getRecognition().getMinScore();
             minMargin = faceProperties.getRecognition().getMinMargin();
         }
+        if (!Double.isFinite(minScore) || minScore <= 0 || minScore > 1
+                || !Double.isFinite(minMargin) || minMargin <= 0 || minMargin > 2) {
+            throw new AppException(ErrorCode.FACE_SERVICE_UNAVAILABLE);
+        }
 
-        double top1 = rankedScores.get(0);
+        double top1 = rankedScores.getFirst().getValue();
         double epsilon = 1e-6;
 
-        if (rankedScores.size() == 1) {
-            if (top1 >= (minScore - epsilon)) {
-                return new KioskRecognitionResult(true, "MATCHED");
-            } else {
-                return new KioskRecognitionResult(false, "UNKNOWN");
-            }
-        }
-
-        double top2 = rankedScores.get(1);
         if (top1 < (minScore - epsilon)) {
-            return new KioskRecognitionResult(false, "UNKNOWN");
+            return new Match(null, 0, "UNKNOWN");
         }
-        if ((top1 - top2) < (minMargin - epsilon)) {
-            return new KioskRecognitionResult(false, "AMBIGUOUS");
+        if (rankedScores.size() > 1 && top1 - rankedScores.get(1).getValue() < (minMargin - epsilon)) {
+            return new Match(null, 0, "AMBIGUOUS");
         }
 
-        return new KioskRecognitionResult(true, "MATCHED");
+        return new Match(rankedScores.getFirst().getKey(), top1, "MATCHED");
+    }
+
+    private static double scoreCandidate(List<Float> probeEmbedding, byte[] bytes) {
+        ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        float[] vector = new float[probeEmbedding.size()];
+        boolean allZero = true;
+        try {
+            for (int i = 0; i < vector.length; i++) {
+                float value = buffer.getFloat();
+                if (!Float.isFinite(value)) {
+                    return Double.NaN;
+                }
+                allZero &= value == 0.0f;
+                vector[i] = value;
+            }
+            return allZero ? Double.NaN : computeCosineSimilarity(probeEmbedding, vector);
+        } finally {
+            Arrays.fill(vector, 0.0f);
+        }
     }
 
     public static double computeCosineSimilarity(List<Float> u, float[] v) {

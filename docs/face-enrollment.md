@@ -2,7 +2,7 @@
 
 ## 1. Overview & Storage Boundaries
 Solips face enrollment processes 3 facial image samples per employee via `face-service`, extracts 512-dimensional embeddings, and records metadata in `core-service`.
-- **No Durable Raw Storage**: Raw facial images are never stored in MySQL or durable storage; only 512-d float vector BLOBs and scalar quality metrics are persisted.
+- **No Durable Raw Storage**: Raw facial images are never stored in MySQL or durable storage. The database stores encrypted 512-d embedding envelopes and scalar quality metrics; identity, model and quality metadata remain visible.
 - **Upload Parser Disk Risk**: Standard multipart form parsers (Spring/Tomcat `MultipartFile` and FastAPI `UploadFile`) temporarily buffer chunks to OS temporary disk during request parsing.
 - **No Liveness / Prototype Disclaimer**: No active/passive anti-spoofing or liveness detection is implemented; accepts static 2D images. Not certified for production or high-security authentication.
 
@@ -111,6 +111,35 @@ ALTER TABLE employee_face_enrollments
 -- Historical rows truthfully retain NULL for enrolled_by_admin_id.
 ```
 
+### 4.3 Embedding Encryption Cutover (Offline Only)
+
+New enrollments write only versioned AES-256-GCM envelopes to the existing `embedding BLOB` (no DDL for encryption). Each envelope uses a fresh 96-bit random nonce and 128-bit tag; the format header (magic `SFEB`, version 1, key ID and nonce), sample UUID, enrollment UUID, employee UUID, slot, dimension and sample model/version/preprocessing are authenticated. Do not edit those identity fields in place. Quality metrics are neither encrypted nor authenticated by the envelope. This protects vectors in database dumps without keys, not against compromise of the application or secret manager.
+
+Supply the following **process environment** variables to `core-service` and to the offline tool from a secret manager. These are separate from `FACE_SERVICE_SECRET`; do not add them to `.env`, pass keys on the command line, or log/export them in shell history.
+
+| Variable | Format |
+|---|---|
+| `FACE_EMBEDDING_ACTIVE_KEY_ID` | Identifier of the key used for new writes; 1-64 ASCII letters, numbers, underscores, or hyphens |
+| `FACE_EMBEDDING_KEYS` | Comma-separated `key-id:standard-base64` entries, each encoding exactly 32 cryptographically random bytes; no spaces; include active and any historical keys still needed |
+
+With both variables absent, non-biometric functionality can start, but embedding writes and matching return `FACE_SERVICE_UNAVAILABLE`; enrollment status, quality probing, and explicit privacy deletion do not need keys. Partial, invalid, or inconsistent key configuration prevents startup. When keys are configured, startup performs a read-only verification of all stored rows and refuses startup on any legacy, corrupt or undecryptable sample. No data is migrated at startup. Disable Hibernate schema updates (`SPRING_JPA_HIBERNATE_DDL_AUTO=validate`) in reviewed deployments; apply unrelated required schema migrations separately. At runtime an authentication failure aborts the match rather than silently dropping a candidate.
+
+**Tool invocation.** Use the exact build intended for deployment, with Java 21 and core-service's packaged runtime classpath (including MySQL Connector/J). From `core-service`, after packaging, run this against an isolated restored copy first. The `PropertiesLauncher` runs only the offline tool, not the Spring application. Replace `<core-service-boot.jar>` with the packaged JAR under `target`, never the `.original` JAR.
+
+```powershell
+java '-Dloader.main=com.pandora.coreservice.service.FaceEmbeddingOfflineMigration' -cp 'target\<core-service-boot.jar>' org.springframework.boot.loader.launch.PropertiesLauncher preview
+```
+
+Configure `FACE_MIGRATION_JDBC_URL`, `FACE_MIGRATION_JDBC_USER`, and `FACE_MIGRATION_JDBC_PASSWORD` in the tool process only, with an explicit TLS-verified MySQL URL, no credentials embedded in that URL, and a dedicated least-privilege account. Provision only SELECT access to both face tables for `preview`/`verify`; grant UPDATE on `employee_face_samples.embedding` only for the approved write window. `preview`, `backfill`, `verify` and `rotate` are the only subcommands. The tool emits counts and never prints vectors, keys, row identifiers or JDBC diagnostics. Any nonzero exit means keep all writers stopped and investigate on the isolated restored copy; if commit outcome is uncertain, run `verify` before retrying.
+
+**Staged rollout.**
+1. Stop all `core-service` instances and all other writers (including employee deletion and old-version jobs). Prevent old binaries from reconnecting. Confirm the documented MySQL InnoDB schema, binary UUID mappings and BLOB capacity. Take a consistent, tested, access-restricted backup; the legacy backup/binlogs contain plaintext vectors. Keep the maintenance window large enough for a single transaction across the sample table.
+2. On a restored copy use `preview` (read-only), then review counts and any failures before authorizing production. Repeat `preview` on the stopped target, compare counts to inventory, and save only aggregate counts. Preview checks vector length, finite/unit-normalized legacy values and identity metadata, and authenticates any encrypted rows; it does not authorize conversion of ambiguous or malformed rows.
+3. Run `backfill` only after approval. It validates all rows first, updates only legacy BLOBs, checks a byte-for-byte decrypt round trip for each replacement, verifies resulting stored envelopes and row counts within the transaction, and rolls back on failure. It preserves sample IDs, enrollment/revision data and other columns. Run `verify` independently after commit; expect the same sample count and zero legacy rows. Repeat backfill is safe and should report zero updates. Deploy the matching Java build with the verified keyring only after approval. Smoke-test recognition and enrollment against the restored environment, not against employee production biometrics.
+4. Before a successful commit, abort the window and retain the original data. After commit, never start a legacy binary on the encrypted database or convert encrypted rows back to plaintext in place. Prefer a compatible encrypted release or pause biometric traffic while repairing the configuration. If a pre-cutover rollback is necessary, restore the approved backup in isolation, validate, then switch deliberately during the maintenance window; restoring a backup loses changes made since it was taken. Protect the plaintext backup, binary logs, undo history, replicas and snapshots and expire them under the approved retention policy (in-place UPDATE does not erase historical copies).
+
+**Rotation.** Use a new unique key ID and new 32-byte random key; never replace the bytes under an existing ID. In a coordinated restart select the new active key and retain the old entries to decrypt historical samples. To retire an old key, quiesce every writer, back up, run `verify` with the full ring, then `rotate` with the new active key. `rotate` requires all rows already encrypted and authenticates and reseals old-key rows only. Repeat `verify` and confirm zero non-active rows, then verify with only the new active key before removing old online entries. Retain old keys under the backup recovery policy until no retained backups need them. If rotation fails, keep both keys and verify persisted state before resuming.
+
 ## 5. Verification Status & Test Suite
 - **Automated Tests**: Backend 114 tests passing (including 15 `KioskRecognitionServiceTest`, 12 `KioskControllerSecurityMvcTest`, 3 `RepositoryContractTest`, 16 `FaceEnrollmentSecurityMvcTest`, 5 `FaceConfigurationTest`), Frontend 75 tests passing, Python 24 tests passing earlier.
 - **Modular Client Dependency**: Spring Boot 4 requires `spring-boot-starter-restclient` to auto-configure `RestClient.Builder` injected into `FaceConfiguration` and `FaceServiceClient`.
@@ -143,7 +172,7 @@ All biometric evaluation outcomes return HTTP 200 OK:
 - `FACE_TOO_SMALL`: (`success: false`) Detected face does not meet bounding box or area thresholds.
 - `IMAGE_BLURRY`: (`success: false`) Face Laplacian variance below blur threshold.
 - `ILLUMINATION_POOR`: (`success: false`) Frame illumination too dark or overexposed.
-- `NO_ENROLLED_SAMPLES`: (`success: false`) No active/non-deleted employees enrolled or all candidate samples incompatible/corrupt.
+- `NO_ENROLLED_SAMPLES`: (`success: false`) No active/non-deleted employees enrolled or all authenticated candidate samples incompatible/unusable.
 - `UNKNOWN`: (`success: false`) Top-1 employee similarity is below `minScore` ($< 0.50$).
 - `AMBIGUOUS`: (`success: false`) Top-1 similarity $\ge 0.50$ but margin between distinct Top-1 and Top-2 employees is insufficient ($< 0.08$) or tied.
 
@@ -156,7 +185,7 @@ Non-biometric media and infrastructure errors retain standard HTTP error statuse
    - Byte length must match exactly $\text{dimension} \times 4$ (little-endian float32).
    - Sample `modelId`, `modelVersion`, `preprocessingVersion`, and `dimension` must match the live probe metadata.
    - All floats must be finite (no `NaN` or $\pm\infty$) and vector must be nonzero.
-   - Any corrupt or mismatched sample is silently skipped (no database mutations).
+   - Every stored candidate must decrypt/authenticate, including incompatible models; storage failure returns `FACE_SERVICE_UNAVAILABLE`. Authenticated vectors with mismatched metadata or invalid float values are skipped (no database mutations).
 4. **Cosine Calculation & Aggregation**:
    - Double precision cosine similarity: $\frac{u \cdot v}{\|u\|_2 \|v\|_2}$.
    - Multiple samples for the same employee are aggregated using $\max$ score.

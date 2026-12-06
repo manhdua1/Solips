@@ -1,6 +1,7 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.dto.DepartmentCreateRequest;
 import com.pandora.coreservice.dto.DepartmentResponse;
 import com.pandora.coreservice.dto.DepartmentUpdateRequest;
@@ -52,6 +53,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CrudSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class CrudSecurityMvcTest {
+    @MockitoBean
+    private UserRepository userRepository;
+
 
     public static final String TEST_SIGNING_KEY_BASE64 = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
 
@@ -73,7 +77,7 @@ class CrudSecurityMvcTest {
     private String adminToken;
     private String managerToken;
     private String employeeToken;
-    private String legacyRolelessToken;
+    private String legacyVersionlessToken;
 
     private final UUID sampleId = UUID.randomUUID();
 
@@ -83,18 +87,22 @@ class CrudSecurityMvcTest {
         User manager = new User(UUID.randomUUID(), "manager_user", "hash", Role.Manager, true);
         User employee = new User(UUID.randomUUID(), "employee_user", "hash", Role.Employee, true);
 
+        AccountSessionFixture.accept(userRepository, admin);
         adminToken = jwtService.generateToken(admin);
+        AccountSessionFixture.accept(userRepository, manager);
         managerToken = jwtService.generateToken(manager);
+        AccountSessionFixture.accept(userRepository, employee);
         employeeToken = jwtService.generateToken(employee);
 
         Instant now = Instant.now();
         JwtClaimsSet legacyClaims = JwtClaimsSet.builder()
-                .subject(UUID.randomUUID().toString())
+                .subject(admin.getId().toString())
+                .claim("role", Role.Admin.name())
                 .issuedAt(now)
                 .expiresAt(now.plusSeconds(3600))
                 .build();
         JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
-        legacyRolelessToken = jwtEncoder.encode(JwtEncoderParameters.from(header, legacyClaims)).getTokenValue();
+        legacyVersionlessToken = jwtEncoder.encode(JwtEncoderParameters.from(header, legacyClaims)).getTokenValue();
     }
 
     private static String validEmployeeJson() {
@@ -251,20 +259,20 @@ class CrudSecurityMvcTest {
                 .andExpect(jsonPath("$.code", equalTo(1003)));
     }
 
-    // --- Legacy Roleless Token Access (403 ACCESS_DENIED) ---
+    // --- Legacy Versionless Token Access (401 UNAUTHENTICATED) ---
 
     @Test
-    @DisplayName("Legacy roleless token without role claim returns 403 ACCESS_DENIED")
-    void testLegacyRolelessTokenForbidden() throws Exception {
+    @DisplayName("Legacy token without session version returns 401 UNAUTHENTICATED")
+    void testLegacyVersionlessTokenUnauthorized() throws Exception {
         mockMvc.perform(get("/api/employees")
-                        .header("Authorization", "Bearer " + legacyRolelessToken))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code", equalTo(1003)));
+                        .header("Authorization", "Bearer " + legacyVersionlessToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code", equalTo(1002)));
 
         mockMvc.perform(get("/api/departments")
-                        .header("Authorization", "Bearer " + legacyRolelessToken))
-                .andExpect(status().isForbidden())
-                .andExpect(jsonPath("$.code", equalTo(1003)));
+                        .header("Authorization", "Bearer " + legacyVersionlessToken))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code", equalTo(1002)));
     }
 
     // --- Role.Admin Access (200 / 201 SUCCESS) ---

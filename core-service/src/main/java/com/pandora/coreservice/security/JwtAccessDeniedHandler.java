@@ -1,5 +1,6 @@
 package com.pandora.coreservice.security;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.ApiResponse;
 import com.pandora.coreservice.exception.ErrorCode;
 import jakarta.servlet.ServletException;
@@ -26,6 +27,7 @@ public class JwtAccessDeniedHandler implements AccessDeniedHandler {
     @Override
     public void handle(HttpServletRequest request, HttpServletResponse response,
                        AccessDeniedException accessDeniedException) throws IOException, ServletException {
+        SecurityAudit.accessDenied(request);
         delegate.handle(request, response, accessDeniedException);
 
         ErrorCode errorCode = ErrorCode.ACCESS_DENIED;

@@ -1,0 +1,14 @@
+{
+  "servers": {
+    "solips-qa": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["tools/qa-mcp/server.mjs"],
+      "cwd": "${workspaceFolder}",
+      "env": {
+        "NODE_OPTIONS": null,
+        "NODE_PATH": null
+      }
+    }
+  }
+}

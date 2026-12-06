@@ -4,6 +4,7 @@ import { login, LoginError } from './auth'
 import { SessionStore } from './session'
 import Admin from './Admin'
 import Kiosk from './Kiosk'
+import AttendanceWorkspace from './AttendanceWorkspace.tsx'
 import './App.css'
 
 function FaceMark({ className = '' }: { className?: string }) {
@@ -145,6 +146,12 @@ function App() {
         }}
       />
     )
+  }
+
+  if (state.session?.role === 'Employee' || state.session?.role === 'Manager') {
+    return <AttendanceWorkspace session={state.session} username={username} logout={logout} openKiosk={() => {
+      setView('kiosk'); window.location.hash = 'kiosk'
+    }} />
   }
 
   return (

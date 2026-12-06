@@ -1,6 +1,5 @@
 package com.pandora.coreservice.repo;
 
-import com.pandora.coreservice.dto.FaceCandidateSampleDto;
 import com.pandora.coreservice.entity.EmployeeFaceSample;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
@@ -17,8 +16,11 @@ public interface EmployeeFaceSampleRepository extends JpaRepository<EmployeeFace
     void deleteByEnrollmentId(UUID enrollmentId);
 
     @Query("""
-        SELECT new com.pandora.coreservice.dto.FaceCandidateSampleDto(
+        SELECT new com.pandora.coreservice.repo.StoredFaceSample(
+            s.id,
+            en.id,
             en.employeeId,
+            s.slot,
             s.embedding,
             s.dimension,
             s.modelId,
@@ -31,5 +33,5 @@ public interface EmployeeFaceSampleRepository extends JpaRepository<EmployeeFace
         WHERE e.status = com.pandora.coreservice.entity.EmployeeStatus.ACTIVE
           AND e.deletedAt IS NULL
     """)
-    List<FaceCandidateSampleDto> findActiveCandidateSamples();
+    List<StoredFaceSample> findActiveCandidateSamples();
 }
