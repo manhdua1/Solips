@@ -28,6 +28,12 @@ Open the Accounts (Tài khoản) section as an Admin to create enabled accounts,
 
 The UI uses the existing same-origin API envelope for paginated accounts, account mutations, and employee links. Password reset uses HTTP 204. Optional employee links are omitted on creation or removed via the existing employee-link DELETE endpoint.
 
+## Kiosk recovery
+
+- If the camera is denied, missing, busy, or disconnected, follow the on-screen instructions and retry explicitly. Switching cameras or leaving the kiosk releases the old stream; frames from replaced or ended streams are discarded. Dim or overexposed lighting and multiple people have separate guidance.
+- A confirmed Face Service outage or pre-write quota failure does not record an attendance scan. Wait as instructed, then retry explicitly; for rate limits, retry is disabled until `Retry-After` expires. PIN remains a separate pending request for a closed shift and requires manager approval.
+- A timeout, lost connection, or unrecognized server response may mean attendance was already recorded. Keep the kiosk open and use **Kiểm tra lại kết quả** to look up the same request with the same device key. A missing receipt does not authorize another capture. If it remains unresolved, contact an administrator with the displayed request ID. The frontend does not persist frames, the device key, or the request ID.
+
 ## Validation
 
 - `npm run build`: TypeScript and production asset build.

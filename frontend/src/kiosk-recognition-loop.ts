@@ -1,5 +1,6 @@
 import { KioskError, MAX_KIOSK_IMAGE_BYTES, parseKioskResult } from './kiosk-api.ts'
 import type { KioskResult } from './kiosk-api.ts'
+import { hasLiveKioskVideo } from './kiosk-camera.ts'
 
 type Options = {
   encode: (signal: AbortSignal) => Promise<Blob | null>
@@ -12,6 +13,8 @@ type Options = {
 // CSS mirroring affects only the preview; the native-aspect canvas is never flipped.
 export async function captureKioskFrame(video: HTMLVideoElement | null, signal?: AbortSignal): Promise<Blob | null> {
   if (signal?.aborted || !video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null
+  const stream = video.srcObject
+  if (!hasLiveKioskVideo(stream)) return null
   const canvas = document.createElement('canvas')
   canvas.width = video.videoWidth
   canvas.height = video.videoHeight
@@ -21,7 +24,7 @@ export async function captureKioskFrame(video: HTMLVideoElement | null, signal?:
     context.drawImage(video, 0, 0, canvas.width, canvas.height)
     for (const quality of [0.9, 0.75, 0.55, 0.35]) {
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality))
-      if (signal?.aborted) return null
+      if (signal?.aborted || video.srcObject !== stream || !hasLiveKioskVideo(stream)) return null
       if (!blob || blob.type !== 'image/jpeg' || !blob.size) throw new KioskError('Không thể mã hóa ảnh JPEG. Vui lòng thử lại.')
       if (blob.size <= MAX_KIOSK_IMAGE_BYTES) return blob
     }

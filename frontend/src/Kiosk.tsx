@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import './kiosk.css'
-import { KioskError, recognizeKiosk } from './kiosk-api.ts'
+import { faceServiceFailure, KioskError, lightingMessage, multiFaceMessage, recognizeKiosk } from './kiosk-api.ts'
+import { cameraFailure, hasLiveKioskVideo, openKioskCamera } from './kiosk-camera.ts'
+import type { CameraFailure } from './kiosk-camera.ts'
 import type { KioskReason, KioskResult } from './kiosk-api.ts'
 import { captureKioskFrame, startKioskRecognitionLoop } from './kiosk-recognition-loop.ts'
 import KioskAttendance from './KioskAttendance.tsx'
@@ -11,13 +13,22 @@ import type { ScanOutcome } from './kiosk-scan.ts'
 const recognitionMessages: Record<KioskReason, string> = {
   MATCHED: 'Nhận diện khớp (demo, không ghi nhận chấm công)',
   NO_FACE: 'Đang chờ khuôn mặt…',
-  MULTIPLE_FACES: 'Chỉ để một người trong khung hình.',
+  MULTIPLE_FACES: multiFaceMessage,
   FACE_TOO_SMALL: 'Hãy đến gần camera hơn.',
   IMAGE_BLURRY: 'Ảnh bị mờ. Giữ yên và kiểm tra ống kính.',
-  ILLUMINATION_POOR: 'Điều chỉnh ánh sáng đều trên mặt, tránh ngược sáng.',
+  ILLUMINATION_POOR: lightingMessage,
   NO_ENROLLED_SAMPLES: 'Chưa có mẫu khuôn mặt đã đăng ký. Nhờ quản trị viên kiểm tra rồi thử lại.',
   UNKNOWN: 'Chưa nhận diện được khuôn mặt (demo).',
   AMBIGUOUS: 'Kết quả nhận diện chưa rõ ràng (demo).',
+}
+
+const cameraMessages: Record<CameraFailure, [string, string]> = {
+  denied: ['Cần cấp quyền camera', 'Cho phép camera trong cài đặt trang web và hệ điều hành, sau đó thử lại.'],
+  'not-found': ['Không tìm thấy camera', 'Kiểm tra kết nối camera, sau đó thử lại để dùng camera mặc định.'],
+  busy: ['Không thể sử dụng camera', 'Đóng ứng dụng hoặc thẻ khác đang dùng camera, sau đó thử lại.'],
+  ended: ['Camera đã ngắt kết nối', 'Kiểm tra kết nối và quyền camera, sau đó thử lại.'],
+  error: ['Lỗi kết nối camera', 'Kiểm tra thiết bị camera rồi thử lại.'],
+  unsupported: ['Không thể mở camera', 'Mở trang qua HTTPS hoặc localhost bằng trình duyệt có hỗ trợ camera.'],
 }
 
 export interface KioskProps {
@@ -59,20 +70,23 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
   const [scanOutcome, setScanOutcome] = useState<ScanOutcome | null>(null)
   const [scanError, setScanError] = useState('')
   const [scanBusy, setScanBusy] = useState(false)
+  const [scanOutage, setScanOutage] = useState('')
+  const [retryAfter, setRetryAfter] = useState({ demo: 0, attendance: 0 })
   const scanAction = useRef<AbortController | null>(null)
   const scanPending = scanOutcome?.kind === 'uncertain'
-  const [status, setStatus] = useState<'idle' | 'checking' | 'blocked' | 'requesting' | 'active' | 'denied' | 'not-found' | 'error' | 'unsupported'>('idle')
-  const [errorMessage, setErrorMessage] = useState('')
+  const [status, setStatus] = useState<'idle' | 'checking' | 'blocked' | 'requesting' | 'active' | CameraFailure>('idle')
   const [isMirrored, setIsMirrored] = useState(true)
   const [isFullscreen, setIsFullscreen] = useState(() => (typeof document !== 'undefined' ? Boolean(document.fullscreenElement) : false))
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [selectedDeviceId, setSelectedDeviceId] = useState('')
   const [currentTime, setCurrentTime] = useState(() => new Date())
+  const retryAt = mode ? retryAfter[mode] : 0
+  const retrySeconds = Math.max(0, Math.ceil((retryAt - currentTime.getTime()) / 1000))
   const [videoResolution, setVideoResolution] = useState<{ width: number; height: number } | null>(null)
   const [retryCount, setRetryCount] = useState(0)
 
   const videoRef = useRef<HTMLVideoElement | null>(null)
-  const streamRef = useRef<MediaStream | null>(null)
+  const cameraSession = useRef<AbortController | null>(null)
   const [recognition, setRecognition] = useState<KioskResult | null>(null)
   const [recognitionError, setRecognitionError] = useState('')
   const [recognitionRetry, setRecognitionRetry] = useState(0)
@@ -89,15 +103,18 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
 
   useEffect(() => {
     let disposed = false
-    if (status === 'active' && mode === 'demo') {
+    if (status === 'active' && mode === 'demo' && !recognitionError && Date.now() >= retryAfter.demo) {
       void drainRef.current.then(() => {
-        if (disposed) return
-        setRecognitionError('')
+        if (disposed || cameraSession.current?.signal.aborted !== false) return
         const loop = startKioskRecognitionLoop({
           encode: (signal) => captureKioskFrame(videoRef.current, signal),
           recognize: recognizeKiosk,
           result: setRecognition,
           paused: (failure) => {
+            if (failure instanceof KioskError && failure.retryAfter) {
+              const deadline = Date.now() + failure.retryAfter * 1000
+              setRetryAfter((previous) => ({ ...previous, demo: deadline }))
+            }
             setRecognition(null)
             setRecognitionError(failure instanceof KioskError ? failure.message : 'Không thể nhận diện. Vui lòng thử lại.')
           },
@@ -109,7 +126,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
       disposed = true
       stopRecognition()
     }
-  }, [mode, status, selectedDeviceId, retryCount, recognitionRetry])
+  }, [mode, status, selectedDeviceId, retryCount, recognitionError, recognitionRetry, retryAfter.demo])
 
   useEffect(() => () => scanAction.current?.abort(), [])
 
@@ -129,39 +146,58 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
   }
 
   const stopMode = () => {
+    if (scanAction.current || scanner?.hasPendingReceipt) return
     stopRecognition()
+    cameraSession.current?.abort()
     setMode(null)
     setScanner(null)
     setStatus('idle')
     setVideoResolution(null)
     setScanOutcome(null)
     setScanError('')
+    setScanOutage('')
     setRecognition(null)
-    setRecognitionError('')
   }
 
   const runScan = async (recover: boolean) => {
-    if (!scanner || scanAction.current || (recover ? !scanPending : scanPending || status !== 'active')) return
+    if (!scanner || scanAction.current || (recover ? !scanner.hasPendingReceipt : scanner.hasPendingReceipt || status !== 'active' || Date.now() < retryAt)) return
+    const cameraSignal = cameraSession.current?.signal
+    const video = videoRef.current
+    if (!recover && (!cameraSignal || cameraSignal.aborted || !hasLiveKioskVideo(video?.srcObject))) return
     const action = new AbortController()
     scanAction.current = action
     setScanBusy(true)
     setScanError('')
-    if (!recover) setScanOutcome(null)
+    if (!recover) {
+      setScanOutcome(null)
+      setScanOutage('')
+    }
     try {
       if (recover) setScanOutcome(await scanner.recover(action.signal))
-      else {
-        const frame = await captureKioskFrame(videoRef.current, action.signal)
+      else if (cameraSignal) {
+        const captureSignal = AbortSignal.any([action.signal, cameraSignal])
+        const frame = await captureKioskFrame(video, captureSignal)
+        if (captureSignal.aborted || !hasLiveKioskVideo(video?.srcObject)) return
         if (!frame) throw new KioskError('Camera chưa có khung hình. Vui lòng thử lại.')
+        // Once dispatched, losing the camera must not abort receipt recovery.
         setScanOutcome(await scanner.scan(frame, action.signal))
       }
     } catch (failure) {
       if (!action.signal.aborted) {
-        if (failure instanceof KioskError && (failure.status === 401 || failure.status === 403)) {
-          streamRef.current?.getTracks().forEach((track) => track.stop())
-          setVideoResolution(null)
-          setStatus('blocked')
+        if (failure instanceof KioskError && (faceServiceFailure(failure.status, failure.code) || failure.code === 1038 || failure.code === 1039)) {
+          if (failure.retryAfter) {
+            const deadline = Date.now() + failure.retryAfter * 1000
+            setRetryAfter((previous) => ({ ...previous, attendance: deadline }))
+          }
+          setScanOutage(failure.message)
+        } else {
+          if (failure instanceof KioskError && (failure.status === 401 || failure.status === 403)) {
+            cameraSession.current?.abort()
+            setVideoResolution(null)
+            setStatus('blocked')
+          }
+          setScanError(failure instanceof KioskError ? failure.message : 'Không thể chấm công. Vui lòng kiểm tra camera.')
         }
-        setScanError(failure instanceof KioskError ? failure.message : 'Không thể chấm công. Vui lòng kiểm tra camera.')
       }
     } finally {
       scanAction.current = null
@@ -169,20 +205,22 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
     }
   }
 
-  const restartCamera = () => {
+  const restartCamera = (deviceId = status === 'not-found' ? '' : selectedDeviceId) => {
+    if (scanAction.current || scanner?.hasPendingReceipt) return
     stopRecognition()
+    cameraSession.current?.abort()
     setStatus(mode === 'attendance' ? 'checking' : 'requesting')
     setScanError('')
     setRecognition(null)
-    setRecognitionError('')
     setVideoResolution(null)
+    setSelectedDeviceId(deviceId)
     setRetryCount((count) => count + 1)
   }
 
   const exitKiosk = () => {
+    if (scanAction.current) return
     stopRecognition()
-    scanAction.current?.abort()
-    streamRef.current?.getTracks().forEach((track) => track.stop())
+    cameraSession.current?.abort()
     onExit()
   }
 
@@ -203,139 +241,80 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
     return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
   }, [])
 
-  // Listen for device plug / unplug
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.addEventListener) return
-    const handleDeviceChange = async () => {
+    const media = navigator.mediaDevices
+    if (status !== 'active' || !media?.enumerateDevices) return
+    let generation = 0
+    let disposed = false
+    async function refreshDevices() {
+      const request = ++generation
       try {
-        const allDevices = await navigator.mediaDevices.enumerateDevices()
-        setDevices(allDevices.filter((d) => d.kind === 'videoinput'))
+        const allDevices = await media.enumerateDevices()
+        if (!disposed && request === generation) setDevices(allDevices.filter((d) => d.kind === 'videoinput'))
       } catch {
-        // Non-critical device enumeration fallback
+        // Enumeration can fail independently of the live camera.
       }
     }
-    navigator.mediaDevices.addEventListener('devicechange', handleDeviceChange)
+    void refreshDevices()
+    media.addEventListener?.('devicechange', refreshDevices)
     return () => {
-      navigator.mediaDevices.removeEventListener('devicechange', handleDeviceChange)
+      disposed = true
+      media.removeEventListener?.('devicechange', refreshDevices)
     }
-  }, [])
+  }, [status])
 
-  // Camera stream lifecycle
   useEffect(() => {
     if (!mode) return
-    let isMounted = true
-    const controller = new AbortController()
+    const session = new AbortController()
+    const { signal } = session
+    const video = videoRef.current
+    cameraSession.current = session
+    signal.addEventListener('abort', () => { if (video) video.srcObject = null }, { once: true })
 
     async function initCamera() {
       if (mode === 'attendance') {
         if (!scanner) return
         try {
-          await scanner.checkStatus(controller.signal)
+          await scanner.checkStatus(signal)
         } catch (failure) {
-          if (isMounted) {
+          if (!signal.aborted) {
             setStatus('blocked')
             setScanError(failure instanceof KioskError ? failure.message : 'Không thể kiểm tra thiết bị.')
           }
           return
         }
-        if (!isMounted) return
+        if (signal.aborted) return
       }
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        if (isMounted) {
-          setStatus('unsupported')
-          setErrorMessage('Trình duyệt không hỗ trợ truy cập máy ảnh hoặc kết nối không an toàn (cần HTTPS/localhost).')
-        }
+      const media = navigator.mediaDevices
+      if (!media?.getUserMedia) {
+        setStatus('unsupported')
         return
       }
-
-      // Stop existing stream cleanly before creating a new one
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop())
-        streamRef.current = null
-      }
-
-      if (isMounted) {
-        setStatus('requesting')
-        setErrorMessage('')
-      }
-
+      setStatus('requesting')
       try {
-        const constraints: MediaStreamConstraints = {
-          video: selectedDeviceId
-            ? { deviceId: { exact: selectedDeviceId } }
-            : {
-                facingMode: 'user',
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              },
-          audio: false,
-        }
-
-        const mediaStream = await navigator.mediaDevices.getUserMedia(constraints)
-        if (!isMounted) {
-          mediaStream.getTracks().forEach((track) => track.stop())
-          return
-        }
-
-        streamRef.current = mediaStream
-        if (videoRef.current) {
-          videoRef.current.srcObject = mediaStream
-        }
+        const stream = await openKioskCamera(media, selectedDeviceId, signal, () => {
+          stopRecognition()
+          session.abort()
+          setRecognition(null)
+          setVideoResolution(null)
+          setStatus('ended')
+        })
+        if (!stream || signal.aborted) return
+        if (video) video.srcObject = stream
         setStatus('active')
-
-        // Enumerate video devices for quick selection
-        if (navigator.mediaDevices.enumerateDevices) {
-          try {
-            const allDevices = await navigator.mediaDevices.enumerateDevices()
-            const videoInputs = allDevices.filter((d) => d.kind === 'videoinput')
-            if (isMounted) {
-              setDevices(videoInputs)
-            }
-          } catch {
-            // Enumeration permission fallback
-          }
-        }
-      } catch (err: unknown) {
-        if (!isMounted) return
-        const error = err as { name?: string; message?: string }
-        if (error.name === 'NotAllowedError' || error.name === 'PermissionDeniedError') {
-          setStatus('denied')
-          setErrorMessage('Trình duyệt đã từ chối quyền truy cập camera. Vui lòng cho phép quyền trong cài đặt trình duyệt để tiếp tục.')
-        } else if (error.name === 'NotFoundError' || error.name === 'DevicesNotFoundError') {
-          setStatus('not-found')
-          setErrorMessage('Không tìm thấy thiết bị camera nào được kết nối với máy tính.')
-        } else if (error.name === 'NotReadableError' || error.name === 'TrackStartError') {
-          setStatus('error')
-          setErrorMessage('Camera đang được sử dụng bởi ứng dụng khác hoặc gặp sự cố phần cứng.')
-        } else {
-          setStatus('error')
-          setErrorMessage(error.message || 'Không thể mở camera. Vui lòng kiểm tra thiết bị và thử lại.')
-        }
+      } catch (failure) {
+        if (!signal.aborted) setStatus(cameraFailure(failure))
       }
     }
 
-    const videoElement = videoRef.current
     void initCamera()
-
-    return () => {
-      isMounted = false
-      controller.abort()
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop())
-        streamRef.current = null
-      }
-      if (videoElement) {
-        videoElement.srcObject = null
-      }
-    }
+    return () => session.abort()
   }, [mode, scanner, selectedDeviceId, retryCount])
 
   const handleLoadedMetadata = () => {
-    if (videoRef.current) {
-      setVideoResolution({
-        width: videoRef.current.videoWidth,
-        height: videoRef.current.videoHeight,
-      })
+    const video = videoRef.current
+    if (video?.videoWidth && video.videoHeight && hasLiveKioskVideo(video.srcObject)) {
+      setVideoResolution({ width: video.videoWidth, height: video.videoHeight })
     }
   }
 
@@ -356,6 +335,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
   }
 
   const { timeString, dateString } = formatVietnameseClock(currentTime)
+  const cameraIssue = status in cameraMessages ? cameraMessages[status as CameraFailure] : undefined
 
   return (
     <div className="kiosk-root" role="region" aria-label="Máy chấm công nhận diện khuôn mặt">
@@ -432,10 +412,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             {status === 'blocked' && 'Camera chấm công chưa được mở'}
             {status === 'active' && 'Camera đã kết nối'}
             {status === 'requesting' && 'Đang kích hoạt camera…'}
-            {status === 'denied' && 'Cần cấp quyền camera'}
-            {status === 'not-found' && 'Không tìm thấy camera'}
-            {status === 'error' && 'Lỗi kết nối camera'}
-            {status === 'unsupported' && 'Trình duyệt không hỗ trợ'}
+            {cameraIssue?.[0]}
           </span>
         </div>
 
@@ -456,17 +433,19 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
         {mode === 'attendance' && (
           <section className={`kiosk-recognition ${scanOutcome?.kind === 'recorded' ? 'kiosk-recognition--success' : ''}`} aria-label="Chấm công bằng khuôn mặt">
             <p className="kiosk-recognition-message" role="status" aria-atomic="true">
-              {scanBusy ? 'Đang xác nhận kết quả chấm công…' : scanPending ? 'Chưa xác nhận được lượt chấm công. Hãy kiểm tra lại kết quả, không gửi ảnh mới.' : scanOutcome?.kind === 'recorded' ? 'Đã ghi nhận chấm công.' : status === 'active' && 'Nhìn thẳng vào camera rồi bấm Chấm công.'}
+              {scanBusy ? 'Đang xác nhận kết quả chấm công…' : scanPending ? 'Chưa xác nhận được lượt chấm công. Hãy kiểm tra lại kết quả, không gửi ảnh mới. Nếu vẫn chưa có kết quả, hãy báo quản trị viên.' : scanOutcome?.kind === 'recorded' ? 'Đã ghi nhận chấm công.' : !scanOutage && status === 'active' && 'Nhìn thẳng vào camera rồi bấm Chấm công.'}
             </p>
             {scanError && <p role="alert">{scanError}</p>}
+            {scanOutage && <p role="alert">{scanOutage} Lần này chưa ghi nhận chấm công.</p>}
+            {!scanOutage && retrySeconds > 0 && <p role="status">Vui lòng đợi trước khi thử chấm công lại.</p>}
             {scanPending && <p className="kiosk-demo-notice">Mã yêu cầu: <code>{scanOutcome.requestId}</code>. Chỉ có thể kiểm tra lại tại đây khi chưa rời màn hình.</p>}
             {scanPending ? (
               <button className="kiosk-retry-btn" type="button" disabled={scanBusy} onClick={() => void runScan(true)}>Kiểm tra lại kết quả</button>
             ) : status === 'active' && (
-              <button className="kiosk-retry-btn" type="button" disabled={scanBusy} onClick={() => void runScan(false)}>Chấm công</button>
+              <button className="kiosk-retry-btn" type="button" disabled={scanBusy || retrySeconds > 0} onClick={() => void runScan(false)}>{scanOutage ? 'Thử chấm công lại' : 'Chấm công'}</button>
             )}
             {!scanPending && status === 'blocked' && (
-              <button className="kiosk-retry-btn" type="button" onClick={restartCamera}>Kiểm tra lại thiết bị</button>
+              <button className="kiosk-retry-btn" type="button" disabled={scanBusy} onClick={() => restartCamera()}>Kiểm tra lại thiết bị</button>
             )}
           </section>
         )}
@@ -482,7 +461,13 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             <button
               type="button"
               className="kiosk-retry-btn"
-              onClick={() => { stopRecognition(); setRecognitionRetry((count) => count + 1) }}
+              disabled={retrySeconds > 0}
+              onClick={() => {
+                if (Date.now() < retryAt) return
+                stopRecognition()
+                setRecognitionError('')
+                setRecognitionRetry((count) => count + 1)
+              }}
             >
               Thử lại nhận diện
             </button>
@@ -532,7 +517,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             )}
 
             {/* Camera Error or Permission Denied State */}
-            {(status === 'denied' || status === 'not-found' || status === 'error' || status === 'unsupported') && (
+            {cameraIssue && (
               <div className="kiosk-state-panel kiosk-state-panel--error" role="alert">
                 <div className="kiosk-error-icon" aria-hidden="true">
                   <svg width="46" height="46" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -540,18 +525,14 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
                     <path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34m-7.72-2.06a4 4 0 1 1-5.56-5.56" />
                   </svg>
                 </div>
-                <h2 className="kiosk-state-title">
-                  {status === 'denied' && 'Không thể truy cập camera'}
-                  {status === 'not-found' && 'Không tìm thấy thiết bị camera'}
-                  {status === 'unsupported' && 'Trình duyệt không hỗ trợ'}
-                  {status === 'error' && 'Lỗi kết nối camera'}
-                </h2>
-                <p className="kiosk-state-desc">{errorMessage}</p>
-                {status !== 'unsupported' && (
+                <h2 className="kiosk-state-title">{cameraIssue[0]}</h2>
+                <p className="kiosk-state-desc">{cameraIssue[1]}</p>
+                {status !== 'unsupported' && !scanPending && (
                   <button
                     type="button"
                     className="kiosk-retry-btn"
-                    onClick={restartCamera}
+                    disabled={scanBusy}
+                    onClick={() => restartCamera()}
                   >
                     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
@@ -580,10 +561,11 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
                   id="kiosk-camera-select"
                   value={selectedDeviceId}
                   disabled={scanBusy || scanPending}
-                  onChange={(e) => { stopRecognition(); setStatus(mode === 'attendance' ? 'checking' : 'requesting'); setVideoResolution(null); setSelectedDeviceId(e.target.value) }}
+                  onChange={(e) => restartCamera(e.target.value)}
                   className="kiosk-select"
                   aria-label="Chọn thiết bị camera đầu vào"
                 >
+                  <option value="">Camera mặc định</option>
                   {devices.map((device, idx) => (
                     <option key={device.deviceId || idx} value={device.deviceId}>
                       {device.label || `Camera ${idx + 1}`}
@@ -613,7 +595,7 @@ export default function Kiosk({ onExit, authenticated }: KioskProps) {
             <button
               type="button"
               className="kiosk-tool-btn"
-              onClick={restartCamera}
+              onClick={() => restartCamera()}
               disabled={scanBusy || scanPending}
               title="Khởi động lại luồng camera"
               aria-label="Khởi động lại luồng camera"

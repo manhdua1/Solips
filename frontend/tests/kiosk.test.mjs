@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { KioskError, MAX_KIOSK_IMAGE_BYTES, kioskReasons, parseKioskResult, recognizeKiosk } from '../src/kiosk-api.ts'
+import { cameraFailure, hasLiveKioskVideo, openKioskCamera } from '../src/kiosk-camera.ts'
 
 const originalFetch = globalThis.fetch
 const image = () => new Blob(['test-only-placeholder'], { type: 'image/jpeg' })
@@ -71,7 +72,7 @@ function clock() {
 const loopCode = ts.transpileModule(readFileSync(new URL('../src/kiosk-recognition-loop.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
 function moduleWithClock(timer, document) {
   const exports = {}
-  runInNewContext(loopCode, { exports, require: () => ({ KioskError, MAX_KIOSK_IMAGE_BYTES, parseKioskResult }), AbortController, Date: { now: timer.now }, setTimeout: timer.setTimeout, clearTimeout: timer.clearTimeout, document })
+  runInNewContext(loopCode, { exports, require: () => ({ KioskError, MAX_KIOSK_IMAGE_BYTES, parseKioskResult, hasLiveKioskVideo }), AbortController, Date: { now: timer.now }, setTimeout: timer.setTimeout, clearTimeout: timer.clearTimeout, document })
   return exports
 }
 function setup(overrides = {}) {
@@ -169,12 +170,63 @@ test('stop during cooldown cancels the next capture', async () => {
   assert.deepEqual(ctx.starts, [0])
 })
 
+function fakeCamera() {
+  const track = Object.assign(new EventTarget(), {
+    readyState: 'live',
+    stops: 0,
+    stop() { this.readyState = 'ended'; this.stops++ },
+    end() { this.readyState = 'ended'; this.dispatchEvent(new Event('ended')) },
+  })
+  const stream = { getTracks: () => [track], getVideoTracks: () => [track] }
+  return { track, stream }
+}
+
+test('camera failures distinguish denied, absent and busy devices without retrying automatically', async () => {
+  for (const [error, expected] of [['NotAllowedError', 'denied'], ['OverconstrainedError', 'not-found'], ['NotFoundError', 'not-found'], ['NotReadableError', 'busy']]) {
+    let attempts = 0
+    const media = { getUserMedia: async () => { attempts++; throw new DOMException('private browser text', error) } }
+    await assert.rejects(openKioskCamera(media, '', new AbortController().signal, assert.fail), (failure) => cameraFailure(failure) === expected)
+    assert.equal(attempts, 1)
+  }
+})
+
+test('camera replacement releases late permissions and ignores retired tracks ending', async () => {
+  const old = fakeCamera(), current = fakeCamera(), pending = deferred()
+  const first = new AbortController(), second = new AbortController()
+  const stale = openKioskCamera({ getUserMedia: () => pending.promise }, '', first.signal, assert.fail)
+  first.abort()
+  let ended = 0
+  const media = { getUserMedia: async ({ audio, video }) => {
+    assert.equal(audio, false)
+    assert.deepEqual(video, { deviceId: { exact: 'other-camera' } })
+    return current.stream
+  } }
+  assert.equal(await openKioskCamera(media, 'other-camera', second.signal, () => ended++), current.stream)
+  pending.resolve(old.stream)
+  assert.equal(await stale, null)
+  old.track.end()
+  assert.equal(old.track.stops, 1)
+  assert.equal(ended, 0)
+  current.track.end()
+  second.abort()
+  assert.equal(ended, 1)
+  assert.equal(current.track.stops, 1)
+  assert.equal(hasLiveKioskVideo(current.stream), false)
+})
+
+test('demo recognizes confirmed outage and rate limit without exposing raw errors', async () => {
+  globalThis.fetch = async () => Response.json({ code: 1019, message: 'private' }, { status: 503 })
+  await assert.rejects(recognizeKiosk(image(), new AbortController().signal), { code: 1019, message: /tạm thời không khả dụng/ })
+  globalThis.fetch = async () => Response.json({ code: 1038 }, { status: 429, headers: { 'Retry-After': '25' } })
+  await assert.rejects(recognizeKiosk(image(), new AbortController().signal), { code: 1038, retryAfter: 25, message: /25 giây/ })
+})
+
 test('aborted capture ignores late encoding and does not encode another JPEG', async () => {
   const controller = new AbortController()
   let callback, encodes = 0
   const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: () => {} }), toBlob: (done) => { callback = done; encodes++ } }
   const { captureKioskFrame } = moduleWithClock(clock(), { createElement: () => canvas })
-  const pending = captureKioskFrame({ readyState: 2, videoWidth: 1280, videoHeight: 720 }, controller.signal)
+  const pending = captureKioskFrame({ readyState: 2, videoWidth: 1280, videoHeight: 720, srcObject: fakeCamera().stream }, controller.signal)
   controller.abort()
   callback(new Blob([new Uint8Array(MAX_KIOSK_IMAGE_BYTES + 1)], { type: 'image/jpeg' }))
   assert.equal(await pending, null)
@@ -182,11 +234,27 @@ test('aborted capture ignores late encoding and does not encode another JPEG', a
   assert.equal(canvas.width, 0)
 })
 
+test('capture discards an encoded frame if its source ended or changed before the callback', async () => {
+  for (const lost of ['ended', 'replaced']) {
+    const camera = fakeCamera()
+    const video = { readyState: 2, videoWidth: 1280, videoHeight: 720, srcObject: camera.stream }
+    let callback
+    const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: () => {} }), toBlob: (done) => { callback = done } }
+    const { captureKioskFrame } = moduleWithClock(clock(), { createElement: () => canvas })
+    const pending = captureKioskFrame(video)
+    if (lost === 'ended') camera.track.end()
+    else video.srcObject = fakeCamera().stream
+    callback(image())
+    assert.equal(await pending, null)
+    assert.equal(canvas.width, 0)
+  }
+})
+
 test('capture uses native dimensions and unmirrored draw, bounds JPEG and releases canvas', async () => {
   const timer = clock(), calls = []
   const canvas = { width: 0, height: 0, getContext: () => ({ drawImage: (...args) => calls.push(args) }), toBlob: (callback, type, quality) => { assert.equal(type, 'image/jpeg'); callback(quality > .75 ? new Blob([new Uint8Array(MAX_KIOSK_IMAGE_BYTES + 1)], { type }) : image()) } }
   const { captureKioskFrame } = moduleWithClock(timer, { createElement: () => canvas })
-  const video = { readyState: 2, videoWidth: 1920, videoHeight: 1080 }
+  const video = { readyState: 2, videoWidth: 1920, videoHeight: 1080, srcObject: fakeCamera().stream }
   const blob = await captureKioskFrame(video)
   assert.equal(blob.type, 'image/jpeg')
   assert.deepEqual(calls[0], [video, 0, 0, 1920, 1080])

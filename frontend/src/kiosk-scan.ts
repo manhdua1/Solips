@@ -1,5 +1,5 @@
 import { isId } from './attendance.ts'
-import { KioskError, MAX_KIOSK_IMAGE_BYTES } from './kiosk-api.ts'
+import { faceServiceFailure, KioskError, kioskQuotaFailure, lightingMessage, MAX_KIOSK_IMAGE_BYTES, multiFaceMessage } from './kiosk-api.ts'
 
 const base = '/api/kiosk/attendance'
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
@@ -12,10 +12,10 @@ const rejections = new Map<number, [number, string]>([
   [1010, [413, 'Ảnh chấm công vượt quá giới hạn.']],
   [1011, [415, 'Định dạng ảnh không được hỗ trợ.']],
   [1012, [422, 'Không thấy khuôn mặt. Hãy nhìn thẳng vào camera.']],
-  [1013, [422, 'Chỉ để một người trong khung hình.']],
+  [1013, [422, multiFaceMessage]],
   [1014, [422, 'Hãy đến gần camera hơn.']],
   [1015, [422, 'Ảnh bị mờ. Hãy giữ yên khi chụp.']],
-  [1016, [422, 'Hãy điều chỉnh ánh sáng trên khuôn mặt.']],
+  [1016, [422, lightingMessage]],
   [1031, [403, 'Máy chủ chưa bật ghi nhận chấm công bằng khuôn mặt.']],
   [1032, [422, 'Không xác nhận được khuôn mặt thật. Lần này không được ghi nhận.']],
   [1033, [422, 'Không tìm được khuôn mặt khớp. Lần này không được ghi nhận.']],
@@ -44,6 +44,11 @@ export function createKioskScanner(key: string, timeoutMs = 15000) {
     deadline.throwIfAborted()
     if (!record(envelope)) throw invalid()
     if (response.status !== 200 || envelope.code !== 1000) {
+      // Inference and quota checks run before the attendance write.
+      if (path === 'scan') {
+        const unavailable = faceServiceFailure(response.status, envelope.code) ?? kioskQuotaFailure(response, envelope.code)
+        if (unavailable) throw unavailable
+      }
       const rejection = typeof envelope.code === 'number' ? rejections.get(envelope.code) : undefined
       if (rejection && rejection[0] === response.status) throw new KioskError(rejection[1], response.status, envelope.code as number)
       throw invalid()
@@ -72,6 +77,8 @@ export function createKioskScanner(key: string, timeoutMs = 15000) {
   }
 
   return {
+    get hasPendingReceipt() { return pendingId !== undefined },
+
     async checkStatus(signal: AbortSignal) {
       enabled = false
       try {

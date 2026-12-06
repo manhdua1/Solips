@@ -81,7 +81,9 @@ test('network failure recovers only by GET with the original UUID; a 404 never p
 test('malformed, mismatched and server-error responses are never recording evidence', async () => {
   for (const badResponse of [
     () => new Response('broken'),
-    () => error(504, 1020),
+    () => error(504, 9999),
+    () => error(503, 1020),
+    () => new Response('gateway timeout', { status: 504 }),
     () => success(receipt(device.deviceId)),
     (id) => success({ ...receipt(id), accepted: false }),
     (id) => success({ ...receipt(id), reason: 'MATCHED' }),
@@ -97,6 +99,33 @@ test('malformed, mismatched and server-error responses are never recording evide
     const scanner = createKioskScanner('test-device-key')
     await scanner.checkStatus(signal())
     assert.deepEqual(await scanner.scan(image, signal()), { kind: 'uncertain', requestId: id })
+  }
+})
+
+test('confirmed pre-write failures give distinct guidance and allow only a fresh explicit scan', async () => {
+  for (const [response, code, message, retryAfter] of [
+    [error(422, 1013), 1013, /một người/],
+    [error(422, 1016), 1016, /bật đèn/],
+    [error(502, 1018), 1018, /tạm thời không khả dụng/],
+    [error(503, 1019), 1019, /tạm thời không khả dụng/],
+    [error(504, 1020), 1020, /tạm thời không khả dụng/],
+    [error(503, 1039), 1039, /không thể xử lý/],
+    [Response.json({ code: 1038 }, { status: 429, headers: { 'Retry-After': '30' } }), 1038, /30 giây/, 30],
+  ]) {
+    const ids = []
+    globalThis.fetch = async (url, options) => {
+      if (url.endsWith('/status')) return success(device)
+      assert.equal(options.method, 'POST')
+      ids.push(options.body.get('requestId'))
+      return ids.length === 1 ? response : success(receipt(ids[1]))
+    }
+    const scanner = createKioskScanner('test-device-key')
+    await scanner.checkStatus(signal())
+    await assert.rejects(scanner.scan(image, signal()), { code, message, retryAfter })
+    await assert.rejects(scanner.recover(signal()))
+    assert.equal(ids.length, 1)
+    assert.equal((await scanner.scan(image, signal())).kind, 'recorded')
+    assert.notEqual(ids[0], ids[1])
   }
 })
 
