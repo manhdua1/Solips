@@ -2,6 +2,13 @@
 
 This is a repository checklist, not the organization's internal checklist or deployment sign-off. All boxes are pending until a reviewer records the environment, date and non-sensitive evidence. Test with synthetic accounts, images, embeddings and keys. Do not paste secrets, biometric data, tokens, or identifying request payloads into verification records.
 
+## Repository verification (2026-12-06)
+
+- Core Service: 141 focused test cases, 140 passed and one filesystem-dependent case skipped on Windows. The suite covered authentication, audit, request limits, embedded-vector protection, evidence expiry, and repository mappings. Redis and persistence boundaries were mocked or tested offline; this is not live verification.
+- Face Service: 42 offline tests passed, including low light, multiple faces, inference failure, and policy cache recovery.
+- Kiosk: 28 focused fake-camera and fetch tests passed, as did the frontend production build and lint. No real camera was used for this milestone.
+- See [security controls](./security-controls.md) for audit and limiter rollout, and [face enrollment](./face-enrollment.md) for key provisioning, backfill and rotation. No live migrations, retention cleanup, or deployment changes were performed.
+
 ## Application and deployment gates
 
 - [ ] **Audit:** Exercise accepted and rejected authentication, administrative actions, and attendance actions. Verify the intended actor/action/outcome and that credentials, tokens, PINs, frames and embeddings are absent from logs. Confirm access and retention rules for audit records.
