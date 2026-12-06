@@ -6,17 +6,19 @@ import com.pandora.coreservice.dto.FaceQualityDto;
 import com.pandora.coreservice.entity.Employee;
 import com.pandora.coreservice.entity.EmployeeFaceEnrollment;
 import com.pandora.coreservice.entity.EmployeeStatus;
+import com.pandora.coreservice.entity.EmployeeFaceSample;
 import com.pandora.coreservice.exception.AppException;
 import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.repo.EmployeeFaceEnrollmentRepository;
 import com.pandora.coreservice.repo.EmployeeFaceSampleRepository;
 import com.pandora.coreservice.repo.EmployeeRepository;
+import com.pandora.coreservice.repo.StoredFaceSample;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InOrder;
-import org.mockito.InjectMocks;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -47,7 +49,7 @@ class FaceEnrollmentTransactionServiceTest {
     @Mock
     private EmployeeFaceSampleRepository employeeFaceSampleRepository;
 
-    @InjectMocks
+    private final FaceEmbeddingCipher cipher = FaceEmbeddingCipherTest.cipher();
     private FaceEnrollmentTransactionService transactionService;
 
     private UUID employeeId;
@@ -56,6 +58,8 @@ class FaceEnrollmentTransactionServiceTest {
 
     @BeforeEach
     void setUp() {
+        transactionService = new FaceEnrollmentTransactionService(employeeRepository, employeeFaceEnrollmentRepository,
+                employeeFaceSampleRepository, cipher);
         employeeId = UUID.randomUUID();
         adminId = UUID.randomUUID();
 
@@ -101,11 +105,7 @@ class FaceEnrollmentTransactionServiceTest {
 
         when(employeeRepository.findActiveByIdForUpdate(employeeId)).thenReturn(Optional.of(activeEmployee));
         when(employeeFaceEnrollmentRepository.findByEmployeeId(employeeId)).thenReturn(Optional.empty());
-        when(employeeFaceEnrollmentRepository.save(any(EmployeeFaceEnrollment.class))).thenAnswer(invocation -> {
-            EmployeeFaceEnrollment enrollment = invocation.getArgument(0);
-            enrollment.setId(UUID.randomUUID());
-            return enrollment;
-        });
+        when(employeeFaceEnrollmentRepository.save(any(EmployeeFaceEnrollment.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         FaceEnrollmentResponse response = transactionService.executeEnrollment(
                 employeeId, adminId, 0L, embeddingResults
@@ -120,7 +120,15 @@ class FaceEnrollmentTransactionServiceTest {
 
         assertThat(activeEmployee.getFaceRevision()).isEqualTo(1L);
         verify(employeeRepository).save(activeEmployee);
-        verify(employeeFaceEnrollmentRepository).save(any(EmployeeFaceEnrollment.class));
+        var written = ArgumentCaptor.forClass(EmployeeFaceEnrollment.class);
+        verify(employeeFaceEnrollmentRepository).save(written.capture());
+        var samples = written.getValue().getSamples();
+        assertThat(samples).hasSize(3);
+        for (int i = 0; i < samples.size(); i++) {
+            var sample = StoredFaceSample.from(samples.get(i));
+            assertThat(sample.embedding()).isNotEqualTo(embeddingResults.get(i).getEmbeddingBytes());
+            assertThat(cipher.open(sample)).containsExactly(embeddingResults.get(i).getEmbeddingBytes());
+        }
         verify(employeeFaceEnrollmentRepository).flush();
         verify(employeeFaceSampleRepository, never()).deleteByEnrollmentId(any());
     }
@@ -142,11 +150,7 @@ class FaceEnrollmentTransactionServiceTest {
 
         when(employeeRepository.findActiveByIdForUpdate(employeeId)).thenReturn(Optional.of(activeEmployee));
         when(employeeFaceEnrollmentRepository.findByEmployeeId(employeeId)).thenReturn(Optional.of(existingEnrollment));
-        when(employeeFaceEnrollmentRepository.save(any(EmployeeFaceEnrollment.class))).thenAnswer(invocation -> {
-            EmployeeFaceEnrollment enrollment = invocation.getArgument(0);
-            enrollment.setId(UUID.randomUUID());
-            return enrollment;
-        });
+        when(employeeFaceEnrollmentRepository.save(any(EmployeeFaceEnrollment.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         FaceEnrollmentResponse response = transactionService.executeEnrollment(
                 employeeId, adminId, 1L, embeddingResults
@@ -252,5 +256,25 @@ class FaceEnrollmentTransactionServiceTest {
         assertThatThrownBy(() -> transactionService.executeDelete(employeeId, 1L))
                 .isInstanceOf(AppException.class)
                 .satisfies(ex -> assertThat(((AppException) ex).getErrorCode()).isEqualTo(ErrorCode.STALE_REVISION));
+    }
+    @Test
+    void refusesReplacingLegacySamplesBeforeOfflineBackfill() {
+        var existing = new EmployeeFaceEnrollment();
+        existing.setId(UUID.randomUUID());
+        existing.setEmployeeId(employeeId);
+        var legacy = new EmployeeFaceSample();
+        legacy.setEnrollment(existing);
+        legacy.setId(UUID.randomUUID());
+        legacy.setEmbedding(new byte[2048]);
+        when(employeeRepository.findActiveByIdForUpdate(employeeId)).thenReturn(Optional.of(activeEmployee));
+        when(employeeFaceEnrollmentRepository.findByEmployeeId(employeeId)).thenReturn(Optional.of(existing));
+        when(employeeFaceSampleRepository.findByEnrollmentIdOrderBySlotAsc(existing.getId())).thenReturn(List.of(legacy));
+
+        assertThatThrownBy(() -> transactionService.executeEnrollment(employeeId, adminId, 0L, createValidThreeResults()))
+                .isInstanceOfSatisfying(AppException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FACE_SERVICE_UNAVAILABLE));
+        verify(employeeFaceSampleRepository, never()).deleteByEnrollmentId(any());
+        verify(employeeFaceEnrollmentRepository, never()).save(any());
+        verify(employeeRepository, never()).save(any());
     }
 }

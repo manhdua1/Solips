@@ -10,12 +10,14 @@ import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.repo.EmployeeFaceEnrollmentRepository;
 import com.pandora.coreservice.repo.EmployeeFaceSampleRepository;
 import com.pandora.coreservice.repo.EmployeeRepository;
+import com.pandora.coreservice.repo.StoredFaceSample;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -27,6 +29,7 @@ public class FaceEnrollmentTransactionService {
     private final EmployeeRepository employeeRepository;
     private final EmployeeFaceEnrollmentRepository employeeFaceEnrollmentRepository;
     private final EmployeeFaceSampleRepository employeeFaceSampleRepository;
+    private final FaceEmbeddingCipher faceEmbeddingCipher;
 
     @Transactional
     public FaceEnrollmentResponse executeEnrollment(
@@ -48,9 +51,22 @@ public class FaceEnrollmentTransactionService {
             throw new AppException(ErrorCode.STALE_REVISION);
         }
 
+        try {
+            return replaceEnrollment(employeeId, adminId, embeddingResults, employee);
+        } catch (FaceEmbeddingCipher.StorageException ex) {
+            throw new AppException(ErrorCode.FACE_SERVICE_UNAVAILABLE);
+        }
+    }
+
+    private FaceEnrollmentResponse replaceEnrollment(UUID employeeId, UUID adminId,
+                                                      List<FaceEmbeddingResult> embeddingResults, Employee employee) {
+        faceEmbeddingCipher.requireConfigured();
         Optional<EmployeeFaceEnrollment> existingOpt = employeeFaceEnrollmentRepository.findByEmployeeId(employeeId);
         if (existingOpt.isPresent()) {
             EmployeeFaceEnrollment existing = existingOpt.get();
+            for (EmployeeFaceSample old : employeeFaceSampleRepository.findByEnrollmentIdOrderBySlotAsc(existing.getId())) {
+                Arrays.fill(faceEmbeddingCipher.open(StoredFaceSample.from(old)), (byte) 0);
+            }
             employeeFaceSampleRepository.deleteByEnrollmentId(existing.getId());
             employeeFaceSampleRepository.flush();
             employeeFaceEnrollmentRepository.delete(existing);
@@ -59,6 +75,7 @@ public class FaceEnrollmentTransactionService {
 
         Instant now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         EmployeeFaceEnrollment enrollment = new EmployeeFaceEnrollment();
+        enrollment.setId(UUID.randomUUID());
         enrollment.setEmployeeId(employeeId);
         enrollment.setEnrolledAt(now);
         enrollment.setEnrolledByAdminId(adminId);
@@ -77,13 +94,14 @@ public class FaceEnrollmentTransactionService {
         for (int i = 0; i < embeddingResults.size(); i++) {
             FaceEmbeddingResult res = embeddingResults.get(i);
             EmployeeFaceSample sample = new EmployeeFaceSample();
+            sample.setId(UUID.randomUUID());
             sample.setEnrollment(enrollment);
             sample.setSlot(i);
-            sample.setEmbedding(res.getEmbeddingBytes());
             sample.setDimension(res.getDimension());
             sample.setModelId(res.getModelId());
             sample.setModelVersion(res.getModelVersion());
             sample.setPreprocessingVersion(res.getPreprocessingVersion());
+            sample.setEmbedding(faceEmbeddingCipher.seal(StoredFaceSample.from(sample), res.getEmbeddingBytes()));
 
             if (res.getQuality() != null) {
                 sample.setDetScore(res.getQuality().getDetScore());
