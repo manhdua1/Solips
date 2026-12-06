@@ -1,6 +1,8 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.repo.UserRepository;
+import com.pandora.coreservice.security.AccountSession;
 import com.pandora.coreservice.dto.CorrectionDto;
 import com.pandora.coreservice.dto.AttendancePinDto;
 import com.pandora.coreservice.dto.DeviceDto;
@@ -39,6 +41,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CrudSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class WeekSevenAttendanceMvcTest {
+    @MockitoBean
+    private UserRepository userRepository;
+
     private static final UUID SUBJECT = UUID.randomUUID();
     private static final UUID TARGET = UUID.randomUUID();
     private static final String LINK = "/api/admin/users/" + TARGET + "/employee-link";
@@ -69,8 +74,8 @@ class WeekSevenAttendanceMvcTest {
         mvc.perform(put(LINK).contentType(APPLICATION_JSON).content(body)
                 .header(AUTHORIZATION, token(Role.Admin))).andExpect(status().isOk());
         mvc.perform(delete(LINK).header(AUTHORIZATION, token(Role.Admin))).andExpect(status().isOk());
-        verify(accounts).setLink(TARGET, SUBJECT);
-        verify(accounts).setLink(TARGET, null);
+        verify(accounts).setLink(new AccountSession(SUBJECT, 0), TARGET, SUBJECT);
+        verify(accounts).setLink(new AccountSession(SUBJECT, 0), TARGET, null);
     }
 
     @Test
@@ -151,6 +156,8 @@ class WeekSevenAttendanceMvcTest {
     }
 
     private String token(Role role) {
-        return "Bearer " + jwt.generateToken(new User(SUBJECT, "test", "unused", role, true));
+        var user = new User(SUBJECT, "test", "unused", role, true);
+        AccountSessionFixture.accept(userRepository, user);
+        return "Bearer " + jwt.generateToken(user);
     }
 }

@@ -1,6 +1,8 @@
 package com.pandora.coreservice.config;
 
 import com.pandora.coreservice.dto.DeviceDto;
+import com.pandora.coreservice.repo.UserRepository;
+import com.pandora.coreservice.security.AccountSession;
 import com.pandora.coreservice.security.JwtAccessDeniedHandler;
 import com.pandora.coreservice.security.JwtAuthenticationEntryPoint;
 import org.springframework.beans.factory.ObjectProvider;
@@ -8,6 +10,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -93,15 +96,20 @@ public class SecurityConfig {
     }
 
     @Bean
-    public JwtAuthenticationConverter jwtAuthenticationConverter() {
+    public JwtAuthenticationConverter jwtAuthenticationConverter(UserRepository users) {
         JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
-            Object roleClaim = jwt.getClaim("role");
-            if (roleClaim instanceof String roleStr && !roleStr.isBlank()) {
-                String authority = roleStr.startsWith("ROLE_") ? roleStr : "ROLE_" + roleStr;
-                return List.of(new SimpleGrantedAuthority(authority));
+            AccountSession session = AccountSession.from(jwt);
+            try {
+                var account = users.findSessionById(session.userId()).orElseThrow(AccountSession::invalid);
+                if (!account.getEnabled() || account.getSessionVersion() != session.version()
+                        || account.getRole() == null) {
+                    throw AccountSession.invalid();
+                }
+                return List.of(new SimpleGrantedAuthority("ROLE_" + account.getRole().name()));
+            } catch (DataAccessException ex) {
+                throw AccountSession.invalid();
             }
-            return List.of();
         });
         return converter;
     }
@@ -126,6 +134,9 @@ public class SecurityConfig {
         kioskConfiguration.setAllowedHeaders(List.of("Content-Type", "Accept", DeviceDto.KEY_HEADER));
         source.registerCorsConfiguration("/api/kiosk/attendance", kioskConfiguration);
         source.registerCorsConfiguration("/api/kiosk/attendance/**", kioskConfiguration);
+        CorsConfiguration accountConfiguration = new CorsConfiguration(configuration);
+        accountConfiguration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
+        source.registerCorsConfiguration("/api/admin/users/{id}", accountConfiguration);
         source.registerCorsConfiguration("/api/**", configuration);
         return source;
     }
@@ -151,7 +162,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/kiosk/attendance", "/api/kiosk/attendance/scan",
                             "/api/kiosk/attendance/pin").permitAll()
                         .requestMatchers("/api/admin/devices", "/api/admin/devices/**",
-                            "/api/admin/attendance/**", "/api/admin/users/**").hasRole("Admin")
+                            "/api/admin/attendance/**", "/api/admin/users", "/api/admin/users/**").hasRole("Admin")
                         .requestMatchers("/api/manager/attendance/**").hasRole("Manager")
                         .requestMatchers("/api/attendance/me/corrections", "/api/attendance/me/corrections/**",
                             "/api/attendance/me/assignments").hasRole("Employee")

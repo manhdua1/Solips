@@ -7,6 +7,7 @@ import com.pandora.coreservice.exception.AppException;
 import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.repo.EmployeeRepository;
 import com.pandora.coreservice.repo.UserRepository;
+import com.pandora.coreservice.security.AccountSession;
 import org.junit.jupiter.api.Test;
 
 import java.util.Optional;
@@ -20,22 +21,31 @@ class AttendanceAccountServiceTest {
     private final EmployeeRepository employees = mock(EmployeeRepository.class);
     private final AttendanceAccountService accounts = new AttendanceAccountService(users, employees);
     private final User user = new User(UUID.randomUUID(), "test", "unused", Role.Employee, true);
+    private final User admin = new User(UUID.randomUUID(), "admin", "unused", Role.Admin, true);
+    private final AccountSession session = new AccountSession(admin.getId(), 0);
     private final Employee employee = new Employee();
 
     @Test
     void setsExclusiveLinkAndClearsWithoutChangingAccountIdentity() {
         employee.setId(UUID.randomUUID());
+        when(users.findForUpdateById(admin.getId())).thenReturn(Optional.of(admin));
         when(users.findForUpdateById(user.getId())).thenReturn(Optional.of(user));
         when(employees.findActiveByIdForUpdate(employee.getId())).thenReturn(Optional.of(employee));
         when(users.existsByEmployeeIdAndIdNot(employee.getId(), user.getId())).thenReturn(true, false);
         assertEquals(ErrorCode.DUPLICATE_RESOURCE, assertThrows(AppException.class,
-                () -> accounts.setLink(user.getId(), employee.getId())).getErrorCode());
+                () -> accounts.setLink(session, user.getId(), employee.getId())).getErrorCode());
         assertNull(user.getEmployee());
-        assertEquals(employee.getId(), accounts.setLink(user.getId(), employee.getId()).employeeId());
+        assertEquals(employee.getId(), accounts.setLink(session, user.getId(), employee.getId()).employeeId());
         assertSame(employee, user.getEmployee());
-        assertNull(accounts.setLink(user.getId(), null).employeeId());
+        assertEquals(1, user.getSessionVersion());
+        assertEquals(employee.getId(), accounts.setLink(session, user.getId(), employee.getId()).employeeId());
+        assertEquals(1, user.getSessionVersion());
+        assertNull(accounts.setLink(session, user.getId(), null).employeeId());
         assertNull(user.getEmployee());
         assertEquals(Role.Employee, user.getRole());
+        assertEquals(2, user.getSessionVersion());
+        assertNull(accounts.setLink(session, user.getId(), null).employeeId());
+        assertEquals(2, user.getSessionVersion());
     }
 
     @Test

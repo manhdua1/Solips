@@ -42,6 +42,9 @@ public class User {
     @Column(name = "enabled", nullable = false)
     private boolean enabled = true;
 
+    @Column(name = "session_version", nullable = false)
+    private long sessionVersion;
+
     @OneToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "employee_id", unique = true)
     private Employee employee;
@@ -52,5 +55,9 @@ public class User {
         this.passwordHash = passwordHash;
         this.role = role;
         this.enabled = enabled;
+    }
+
+    public void revokeSessions() {
+        sessionVersion = Math.incrementExact(sessionVersion);
     }
 }

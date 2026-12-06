@@ -43,7 +43,8 @@ public enum ErrorCode {
     ATTENDANCE_NO_MATCH(1033, "No confident employee match", HttpStatus.UNPROCESSABLE_ENTITY),
     ATTENDANCE_NO_WINDOW(1034, "No eligible scan window", HttpStatus.UNPROCESSABLE_ENTITY),
     ATTENDANCE_DUPLICATE(1035, "A recent scan already exists", HttpStatus.CONFLICT),
-    ATTENDANCE_DEDUP_UNAVAILABLE(1036, "Attendance deduplication unavailable", HttpStatus.SERVICE_UNAVAILABLE);
+    ATTENDANCE_DEDUP_UNAVAILABLE(1036, "Attendance deduplication unavailable", HttpStatus.SERVICE_UNAVAILABLE),
+    EMPLOYEE_ACCOUNT_LINKED(1037, "Unlink the employee account before deleting the employee", HttpStatus.CONFLICT);
 
     private final int code;
     private final String message;

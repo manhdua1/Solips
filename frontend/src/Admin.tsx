@@ -6,6 +6,7 @@ import type { Session } from './session.ts'
 import FaceManager from './FaceManager.tsx'
 import AttendanceReports from './AttendanceReports.tsx'
 import AttendanceSetup from './AttendanceSetup.tsx'
+import AdminAccounts from './AdminAccounts.tsx'
 import './admin.css'
 
 const names = { employees: 'Nhân viên', departments: 'Phòng ban' }
@@ -81,7 +82,7 @@ function Editor({ kind, id, mode, client, close, saved, manageFace }: { kind: Re
     {loading && <p role="status">Đang tải dữ liệu…</p>}
     {error && <div className="error-message" role="alert">{error} <button type="button" disabled={pending} onClick={() => setRetry(retry + 1)}>Tải lại dữ liệu</button></div>}
     {!loading && ready && (row || !id) && <form ref={form} onSubmit={submit} aria-busy={pending}>
-      {remove ? <><p>Bạn muốn xóa <strong>{row && label(row)}</strong>?</p><p className="delete-note">{kind === 'employees' ? 'Nhân viên sẽ bị xóa khỏi danh sách và không còn là quản lý của các phòng ban liên quan.' : 'Phòng ban sẽ bị xóa. Nhân viên liên quan sẽ không còn được gán phòng ban.'} Không thể hoàn tác từ giao diện này.</p></> : <fieldset disabled={pending}>
+      {remove ? <><p>Bạn muốn xóa <strong>{row && label(row)}</strong>?</p><p className="delete-note">{kind === 'employees' ? 'Nếu nhân viên đang liên kết với tài khoản, hãy gỡ liên kết trong mục Tài khoản trước khi xóa. Sau khi xóa, nhân viên sẽ không còn trong danh sách hoặc là quản lý của các phòng ban liên quan.' : 'Phòng ban sẽ bị xóa. Nhân viên liên quan sẽ không còn được gán phòng ban.'} Không thể hoàn tác từ giao diện này.</p></> : <fieldset disabled={pending}>
         {kind === 'employees' ? <>{textField('code', 'Mã nhân viên')}{textField('fullName', 'Họ và tên')}{textField('email', 'Email')}<div className="field"><label htmlFor="departmentId">Phòng ban</label><select id="departmentId" disabled={readonly} value={values.departmentId} onChange={(event) => setValues({ ...values, departmentId: event.target.value })}><option value="">Không có phòng ban</option>{values.departmentId && !departments.some((item) => item.id === values.departmentId) && <option value={values.departmentId}>Không còn khả dụng ({values.departmentId})</option>}{departments.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div><div className="field"><label htmlFor="status">Trạng thái</label><select id="status" required disabled={readonly} value={values.status} onChange={(event) => setValues({ ...values, status: event.target.value as EmployeeStatus })}>{Object.entries(statuses).map(([value, title]) => <option key={value} value={value}>{title}</option>)}</select></div></> : <>{textField('name', 'Tên phòng ban')}<div className="field"><label htmlFor="managerId">Quản lý</label><select id="managerId" disabled={readonly} value={values.managerId} onChange={(event) => setValues({ ...values, managerId: event.target.value })}><option value="">Không có quản lý</option>{values.managerId && !employees.some((item) => item.id === values.managerId) && <option value={values.managerId}>Không còn khả dụng ({values.managerId})</option>}{employees.map((item) => <option key={item.id} value={item.id}>{item.fullName} ({item.code})</option>)}</select></div></>}
       </fieldset>}
       {readonly && row && 'fullName' in row && <div className="face-detail"><p>Khuôn mặt: {faceStatus?.registered ? `Đã đăng ký · ${faceStatus.sampleCount} mẫu` : 'Chưa đăng ký'}</p><button type="button" onClick={() => manageFace(row)}>Xem trạng thái / quản lý khuôn mặt</button><p className="delete-note">Trạng thái được tải từ máy chủ khi mở chi tiết và được kiểm tra lại khi quản lý khuôn mặt.</p></div>}
@@ -133,7 +134,7 @@ function ResourcePage({ kind, client, changed, revision }: { kind: Resource; cli
 }
 
 export default function Admin({ session, username, logout, onOpenKiosk }: { session: Session; username: string; logout: (notice?: string) => void; onOpenKiosk?: () => void }) {
-  const navigation = { dashboard: 'Chấm công theo ngày', month: 'Báo cáo tháng', setup: 'Thiết lập chấm công', ...names }
+  const navigation = { dashboard: 'Chấm công theo ngày', month: 'Báo cáo tháng', setup: 'Thiết lập chấm công', ...names, accounts: 'Tài khoản' }
   const [active, setActive] = useState<keyof typeof navigation>('dashboard')
   const [revision, setRevision] = useState(0)
   const client = useMemo(() => createClient(session, logout), [session, logout])
@@ -142,6 +143,7 @@ export default function Admin({ session, username, logout, onOpenKiosk }: { sess
   return <div className="admin-shell"><a className="skip-link" href="#admin-main">Đến nội dung chính</a><aside className="admin-sidebar"><a className="brand" href="#admin-main">solips<span className="brand-dot">.</span></a><p className="sidebar-description">Quản trị hệ thống</p><nav aria-label="Điều hướng quản trị">{(Object.keys(navigation) as (keyof typeof navigation)[]).map((item) => <button key={item} type="button" aria-current={active === item ? 'page' : undefined} onClick={() => setActive(item)}>{navigation[item]}</button>)}{onOpenKiosk && <button type="button" className="kiosk-nav-btn" onClick={onOpenKiosk}>Máy chấm công</button>}</nav><div className="admin-account"><span>{username}</span><small>Admin</small><button type="button" onClick={() => logout()}>Đăng xuất</button></div></aside><main id="admin-main" className="admin-main"><header className="admin-header"><h1 ref={heading} tabIndex={-1}>{navigation[active]}</h1><span>Solips / Quản trị</span></header>
     {(active === 'dashboard' || active === 'month') && <AttendanceReports key={active} client={client} mode={active === 'dashboard' ? 'day' : 'month'} />}
     {active === 'setup' && <AttendanceSetup client={client} />}
+    {active === 'accounts' && <AdminAccounts client={client} reauthenticate={logout} />}
     {(active === 'employees' || active === 'departments') && <ResourcePage key={active} kind={active} client={client} revision={revision} changed={() => setRevision((value) => value + 1)} />}
   </main></div>
 }

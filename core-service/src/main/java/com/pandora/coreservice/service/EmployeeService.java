@@ -14,12 +14,14 @@ import com.pandora.coreservice.repo.DepartmentRepository;
 import com.pandora.coreservice.repo.EmployeeFaceEnrollmentRepository;
 import com.pandora.coreservice.repo.EmployeeFaceSampleRepository;
 import com.pandora.coreservice.repo.EmployeeRepository;
+import com.pandora.coreservice.repo.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -40,6 +42,7 @@ public class EmployeeService {
     private final DepartmentRepository departmentRepository;
     private final EmployeeFaceEnrollmentRepository employeeFaceEnrollmentRepository;
     private final EmployeeFaceSampleRepository employeeFaceSampleRepository;
+    private final UserRepository userRepository;
 
     @Transactional
     public EmployeeResponse create(EmployeeCreateRequest request) {
@@ -166,13 +169,18 @@ public class EmployeeService {
         return toResponse(saved, enrollmentMap.get(id));
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public void delete(UUID id) {
         if (id == null) {
             throw new AppException(ErrorCode.INVALID_REQUEST);
         }
         Employee employee = employeeRepository.findActiveByIdForUpdate(id)
                 .orElseThrow(() -> new AppException(ErrorCode.RESOURCE_NOT_FOUND));
+
+        // Link writes take this employee lock before assigning it; don't lock users in reverse order.
+        if (userRepository.existsByEmployeeId(id)) {
+            throw new AppException(ErrorCode.EMPLOYEE_ACCOUNT_LINKED);
+        }
 
         Optional<EmployeeFaceEnrollment> enrollmentOpt = employeeFaceEnrollmentRepository.findByEmployeeId(id);
         if (enrollmentOpt.isPresent()) {

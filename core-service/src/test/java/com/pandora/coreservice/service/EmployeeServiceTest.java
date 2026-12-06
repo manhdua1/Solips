@@ -14,6 +14,7 @@ import com.pandora.coreservice.repo.DepartmentRepository;
 import com.pandora.coreservice.repo.EmployeeFaceEnrollmentRepository;
 import com.pandora.coreservice.repo.EmployeeFaceSampleRepository;
 import com.pandora.coreservice.repo.EmployeeRepository;
+import com.pandora.coreservice.repo.UserRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -55,6 +56,9 @@ class EmployeeServiceTest {
     @Mock
     private EmployeeFaceSampleRepository employeeFaceSampleRepository;
 
+    @Mock
+    private UserRepository userRepository;
+
     @InjectMocks
     private EmployeeService employeeService;
 
@@ -62,6 +66,20 @@ class EmployeeServiceTest {
     private UUID departmentId;
     private Department activeDepartment;
     private Employee activeEmployee;
+
+    @Test
+    void deleteRejectsLinkedEmployeeBeforeRemovingFaceOrDepartmentData() {
+        when(employeeRepository.findActiveByIdForUpdate(employeeId)).thenReturn(Optional.of(activeEmployee));
+        when(userRepository.existsByEmployeeId(employeeId)).thenReturn(true);
+
+        assertThatThrownBy(() -> employeeService.delete(employeeId))
+                .isInstanceOfSatisfying(AppException.class,
+                        ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.EMPLOYEE_ACCOUNT_LINKED));
+        assertThat(activeEmployee.getDeletedAt()).isNull();
+        verify(employeeRepository, never()).save(any());
+        org.mockito.Mockito.verifyNoInteractions(employeeFaceEnrollmentRepository, employeeFaceSampleRepository,
+                departmentRepository);
+    }
 
     @BeforeEach
     void setUp() {

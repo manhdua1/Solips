@@ -1,5 +1,6 @@
 package com.pandora.coreservice.config;
 
+import com.pandora.coreservice.repo.UserRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -36,7 +37,8 @@ class EnvConfigLoadingTest {
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
             .withInitializer(new ConfigDataApplicationContextInitializer())
             .withPropertyValues("spring.config.name=test-empty")
-            .withUserConfiguration(SecurityConfig.class);
+            .withUserConfiguration(SecurityConfig.class)
+            .withBean(UserRepository.class, () -> org.mockito.Mockito.mock(UserRepository.class));
 
     private String toImportLocation(Path filePath) {
         return "optional:file:" + filePath.toAbsolutePath().toString().replace('\\', '/') + "[.properties]";

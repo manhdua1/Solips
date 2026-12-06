@@ -230,6 +230,7 @@ class AuthSecurityMvcTest {
     @Test
     @DisplayName("GET /api/test/protected with valid ****** returns 200 OK")
     void testProtectedEndpointValidToken() throws Exception {
+        AccountSessionFixture.accept(userRepository, activeUser);
         String token = jwtService.generateToken(activeUser);
 
         MvcResult result = mockMvc.perform(get("/api/test/protected")
@@ -247,8 +248,10 @@ class AuthSecurityMvcTest {
     @DisplayName("GET /api/test/protected with expired token returns 401 Unauthorized with standard envelope")
     void testProtectedEndpointExpiredToken() throws Exception {
         Instant now = Instant.now();
+        AccountSessionFixture.accept(userRepository, activeUser);
         JwtClaimsSet expiredClaims = JwtClaimsSet.builder()
                 .subject(activeUserId.toString())
+                .claim("sv", activeUser.getSessionVersion())
                 .issuedAt(now.minusSeconds(7200))
                 .expiresAt(now.minusSeconds(3600))
                 .build();
@@ -268,6 +271,7 @@ class AuthSecurityMvcTest {
     @Test
     @DisplayName("GET /api/test/protected with tampered token returns 401 Unauthorized with standard envelope")
     void testProtectedEndpointTamperedToken() throws Exception {
+        AccountSessionFixture.accept(userRepository, activeUser);
         String validToken = jwtService.generateToken(activeUser);
         // Tamper with the signature bytes by altering the last characters
         String tamperedToken = validToken.substring(0, validToken.length() - 5) + "XXXXX";
@@ -284,6 +288,7 @@ class AuthSecurityMvcTest {
     @Test
     @DisplayName("GET /api/test/unexpected-error returns 500 with safe envelope and no internal details")
     void testUnexpectedErrorHandling() throws Exception {
+        AccountSessionFixture.accept(userRepository, activeUser);
         String token = jwtService.generateToken(activeUser);
 
         mockMvc.perform(get("/api/test/unexpected-error")
@@ -297,6 +302,7 @@ class AuthSecurityMvcTest {
     @Test
     @DisplayName("GET /api/test/denied returns 403 with access denied envelope")
     void testAccessDeniedHandling() throws Exception {
+        AccountSessionFixture.accept(userRepository, activeUser);
         String token = jwtService.generateToken(activeUser);
 
         mockMvc.perform(get("/api/test/denied")

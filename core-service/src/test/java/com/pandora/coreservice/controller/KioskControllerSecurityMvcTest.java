@@ -1,6 +1,7 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.dto.KioskRecognitionResult;
 import com.pandora.coreservice.entity.Role;
 import com.pandora.coreservice.entity.User;
@@ -44,6 +45,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + KioskControllerSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class KioskControllerSecurityMvcTest {
+    @MockitoBean
+    private UserRepository userRepository;
+
 
     public static final String TEST_SIGNING_KEY_BASE64 = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
 
@@ -64,6 +68,7 @@ class KioskControllerSecurityMvcTest {
     @BeforeEach
     void setUp() {
         User employee = new User(UUID.randomUUID(), "emp_user", "hash", Role.Employee, true);
+        AccountSessionFixture.accept(userRepository, employee);
         employeeToken = jwtService.generateToken(employee);
     }
 

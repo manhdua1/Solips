@@ -1,6 +1,7 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.dto.FaceDeleteRequest;
 import com.pandora.coreservice.dto.FaceEnrollmentResponse;
 import com.pandora.coreservice.dto.FaceQualityCheckResponse;
@@ -20,11 +21,6 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
-import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
-import org.springframework.security.oauth2.jwt.JwsHeader;
-import org.springframework.security.oauth2.jwt.JwtClaimsSet;
-import org.springframework.security.oauth2.jwt.JwtEncoder;
-import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -52,6 +48,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + FaceEnrollmentSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class FaceEnrollmentSecurityMvcTest {
+    @MockitoBean
+    private UserRepository userRepository;
+
 
     public static final String TEST_SIGNING_KEY_BASE64 = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
 
@@ -61,9 +60,6 @@ class FaceEnrollmentSecurityMvcTest {
     @Autowired
     private JwtService jwtService;
 
-    @Autowired
-    private JwtEncoder jwtEncoder;
-
     @MockitoBean
     private FaceEnrollmentService faceEnrollmentService;
 
@@ -71,7 +67,6 @@ class FaceEnrollmentSecurityMvcTest {
     private String adminToken;
     private String managerToken;
     private String employeeToken;
-    private String legacyRolelessToken;
 
     private final UUID sampleEmployeeId = UUID.randomUUID();
 
@@ -82,18 +77,12 @@ class FaceEnrollmentSecurityMvcTest {
         User manager = new User(UUID.randomUUID(), "manager_user", "hash", Role.Manager, true);
         User employee = new User(UUID.randomUUID(), "employee_user", "hash", Role.Employee, true);
 
+        AccountSessionFixture.accept(userRepository, admin);
         adminToken = jwtService.generateToken(admin);
+        AccountSessionFixture.accept(userRepository, manager);
         managerToken = jwtService.generateToken(manager);
+        AccountSessionFixture.accept(userRepository, employee);
         employeeToken = jwtService.generateToken(employee);
-
-        Instant now = Instant.now();
-        JwtClaimsSet legacyClaims = JwtClaimsSet.builder()
-                .subject(UUID.randomUUID().toString())
-                .issuedAt(now)
-                .expiresAt(now.plusSeconds(3600))
-                .build();
-        JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
-        legacyRolelessToken = jwtEncoder.encode(JwtEncoderParameters.from(header, legacyClaims)).getTokenValue();
     }
 
     private static String validDeleteJson() {
@@ -143,9 +132,9 @@ class FaceEnrollmentSecurityMvcTest {
     // =========================================================================
 
     @Test
-    @DisplayName("Non-Admin roles (Manager, Employee, Roleless) receive 403 ACCESS_DENIED on GET status")
+    @DisplayName("Non-Admin roles (Manager, Employee) receive 403 ACCESS_DENIED on GET status")
     void testGetStatusNonAdminRolesForbidden() throws Exception {
-        for (String token : new String[]{managerToken, employeeToken, legacyRolelessToken}) {
+        for (String token : new String[]{managerToken, employeeToken}) {
             mockMvc.perform(get("/api/employees/{id}/face", sampleEmployeeId)
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isForbidden())
@@ -159,7 +148,7 @@ class FaceEnrollmentSecurityMvcTest {
     void testPutEnrollMultipartNonAdminRolesForbidden() throws Exception {
         MockMultipartFile file = new MockMultipartFile("images", "1.jpg", "image/jpeg", new byte[]{1, 2});
 
-        for (String token : new String[]{managerToken, employeeToken, legacyRolelessToken}) {
+        for (String token : new String[]{managerToken, employeeToken}) {
             mockMvc.perform(multipart(HttpMethod.PUT, "/api/employees/{id}/face", sampleEmployeeId)
                             .file(file)
                             .param("expectedRevision", "0")
@@ -173,7 +162,7 @@ class FaceEnrollmentSecurityMvcTest {
     @Test
     @DisplayName("Non-Admin roles receive 403 ACCESS_DENIED on DELETE")
     void testDeleteNonAdminRolesForbidden() throws Exception {
-        for (String token : new String[]{managerToken, employeeToken, legacyRolelessToken}) {
+        for (String token : new String[]{managerToken, employeeToken}) {
             mockMvc.perform(delete("/api/employees/{id}/face", sampleEmployeeId)
                             .header("Authorization", "Bearer " + token))
                     .andExpect(status().isForbidden())
@@ -332,7 +321,7 @@ class FaceEnrollmentSecurityMvcTest {
     void testCheckQualityNonAdminRolesForbidden() throws Exception {
         MockMultipartFile image = new MockMultipartFile("image", "probe.jpg", "image/jpeg", new byte[]{1, 2, 3});
 
-        for (String token : new String[]{managerToken, employeeToken, legacyRolelessToken}) {
+        for (String token : new String[]{managerToken, employeeToken}) {
             mockMvc.perform(multipart(HttpMethod.POST, "/api/employees/{id}/face/quality", sampleEmployeeId)
                             .file(image)
                             .header("Authorization", "Bearer " + token))

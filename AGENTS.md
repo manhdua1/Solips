@@ -6,16 +6,16 @@ This repository uses a multi-agent orchestration model with strict delegation ru
 
 ## 1. Coordinator Architecture & Delegation Matrix
 
-The primary conversation agent acts as the **Coordinator**. The Coordinator is responsible for user interaction, task decomposition, orchestrating specialist subagents, managing shared context in [HANDOFF.md](./HANDOFF.md), and verifying outputs.
+The primary conversation agent acts as the **Coordinator** and uses GPT-6.2 Sol (`9router-github-copilot/profile/cx/gpt-6.2-sol`). The Coordinator is responsible for user interaction, task decomposition, orchestrating specialist subagents, managing shared context in [HANDOFF.md](./HANDOFF.md), and verifying outputs. Select this model in the host for the Coordinator session; this file does not switch the active model.
 
 ### Specialist Agent Matrix
 
 | Agent | Manifest Path | Exact Model ID | Tools Allowed | Primary Responsibility |
 |---|---|---|---|---|
-| **Planning** | [.github/agents/planning.agent.md](.github/agents/planning.agent.md) | `9router-github-copilot/planning` | `[read, search]` | Requirements analysis, architecture design, task decomposition, and verification criteria. Read-only. |
-| **Coding** | [.github/agents/coding.agent.md](.github/agents/coding.agent.md) | `9router-github-copilot/coding` | `[read, search, edit, execute]` | Backend implementation, unit/integration testing, bug fixing, refactoring, and technical docs. |
-| **Research** | [.github/agents/research.agent.md](.github/agents/research.agent.md) | `9router-github-copilot/research` | `[read, search, web]` | In-depth technical research, external documentation lookup, API/library evaluation, and web search. Read-only. |
-| **Hard UI** | [.github/agents/hard-ui.agent.md](.github/agents/hard-ui.agent.md) | `9router-github-copilot/hard-UI` | `[read, search, edit, execute]` | Exclusively user interface and frontend components, styling, layout, accessibility, and client interactions. |
+| **Planning** | [.github/agents/planning.agent.md](.github/agents/planning.agent.md) | `9router-github-copilot/profile/cx/gpt-6.2-sol` | `[read, search]` | Requirements analysis, architecture design, task decomposition, and verification criteria. Read-only. |
+| **Coding** | [.github/agents/coding.agent.md](.github/agents/coding.agent.md) | `9router-github-copilot/profile/cx/gpt-6.2-sol` | `[read, search, edit, execute]` | Backend implementation, unit/integration testing, bug fixing, refactoring, and technical docs. |
+| **Research** | [.github/agents/research.agent.md](.github/agents/research.agent.md) | `9router-github-copilot/profile/cx/gpt-6.2-sol` | `[read, search, web]` | In-depth technical research, external documentation lookup, API/library evaluation, and web search. Read-only. |
+| **Hard UI** | [.github/agents/hard-ui.agent.md](.github/agents/hard-ui.agent.md) | `9router-github-copilot/profile/cx/gpt-6.2-sol` | `[read, search, edit, execute]` | Exclusively user interface and frontend components, styling, layout, accessibility, and client interactions. |
 
 ### Strict Delegation & No Silent Substitution
 - **Mandatory Delegation**: The coordinator **must strictly delegate** planning, implementation/debugging/tests/docs, in-depth research, and UI work to the respective named agents and exact model IDs.

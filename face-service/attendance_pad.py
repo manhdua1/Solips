@@ -51,6 +51,34 @@ def finite_number(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def minifas_crop_bounds(shape, bbox):
+    height, width = shape[:2]
+    x1, y1, x2, y2 = map(float, bbox)
+    if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height):
+        raise PadUnavailable()
+    # Match the upstream detector's integer xywh conversion (inclusive extent).
+    x, y, w, h = int(x1), int(y1), int(x2 - x1 + 1), int(y2 - y1 + 1)
+    scale = min(2.7, (height - 1) / h, (width - 1) / w)
+
+    def interval(origin, side, limit):
+        center = origin + side / 2
+        radius = side * scale / 2
+        lo, hi = center - radius, center + radius
+        if lo < 0:
+            hi -= lo
+            lo = 0
+        if hi > limit - 1:
+            lo -= hi - limit + 1
+            hi = limit - 1
+        return int(lo), int(hi) + 1
+
+    left, right = interval(x, w, width)
+    top, bottom = interval(y, h, height)
+    if scale <= 0 or not (0 <= left < right <= width and 0 <= top < bottom <= height):
+        raise PadUnavailable()
+    return left, top, right, bottom
+
+
 class PadModel:
     INTERPOLATION = {"linear": cv2.INTER_LINEAR, "area": cv2.INTER_AREA,
                      "nearest": cv2.INTER_NEAREST, "cubic": cv2.INTER_CUBIC}
@@ -59,13 +87,23 @@ class PadModel:
         required = {"schema", "artifactSha256", "input", "output", "width", "height", "layout",
                     "color", "region", "interpolation", "scale", "mean", "std",
                     "outputKind", "classes", "liveIndex", "threshold"}
-        if set(config) != required or type(config["schema"]) is not int or config["schema"] != 1:
+        schema = config.get("schema")
+        if type(schema) is not int or schema not in (1, 2):
             raise PadUnavailable()
+        if schema == 2:
+            required.add("decision")
+        if set(config) != required:
+            raise PadUnavailable()
+        self.schema = schema
         c = config
+        if schema == 2 and (c["region"] != "minifas-2.7-shift-inward"
+                            or c["outputKind"] != "probability"
+                            or c["decision"] != "argmax-and-threshold"):
+            raise PadUnavailable()
         if any(type(c[key]) is not int or not 1 <= c[key] <= 1024 for key in ("width", "height", "classes")):
             raise PadUnavailable()
         if (c["layout"] not in ("NCHW", "NHWC") or c["color"] not in ("RGB", "BGR")
-                or c["region"] not in ("clipped-face-box", "full-frame")
+                or (schema == 1 and c["region"] not in ("clipped-face-box", "full-frame"))
                 or c["interpolation"] not in self.INTERPOLATION
                 or c["outputKind"] not in ("probability", "softmax-logits", "sigmoid-logit")
                 or type(c["liveIndex"]) is not int or not 0 <= c["liveIndex"] < c["classes"]
@@ -78,6 +116,11 @@ class PadModel:
             if not isinstance(c[key], list) or len(c[key]) != 3 or not all(map(finite_number, c[key])):
                 raise PadUnavailable()
         if any(not 1e-8 <= x <= 1e8 for x in c["std"]) or any(abs(x) > 1e8 for x in c["mean"]):
+            raise PadUnavailable()
+        if schema == 2 and (
+                (c["width"], c["height"], c["layout"], c["color"], c["interpolation"]) != (80, 80, "NCHW", "BGR", "linear")
+                or (c["scale"], c["mean"], c["std"]) != (1, [0, 0, 0], [1, 1, 1])
+                or (c["classes"], c["liveIndex"]) != (3, 1)):
             raise PadUnavailable()
         self.config = c
         self.profile_sha = profile_sha
@@ -93,13 +136,16 @@ class PadModel:
                 or (type(nodes[0].shape[0]) is int and nodes[0].shape[0] != 1)):
             raise PadUnavailable()
 
-    def score(self, image, bbox):
+    def evaluate(self, image, bbox):
         c = self.config
         if c["region"] == "clipped-face-box":
             h, w = image.shape[:2]
             x1, y1, x2, y2 = map(float, bbox)
             image = image[max(0, math.floor(y1)):min(h, math.ceil(y2)),
                           max(0, math.floor(x1)):min(w, math.ceil(x2))]
+        elif self.schema == 2:
+            left, top, right, bottom = minifas_crop_bounds(image.shape, bbox)
+            image = image[top:bottom, left:right]
         if not image.size:
             raise PadUnavailable()
         resized = cv2.resize(image, (c["width"], c["height"]), interpolation=self.INTERPOLATION[c["interpolation"]])
@@ -122,7 +168,17 @@ class PadModel:
             score = float(np.exp(-np.logaddexp(0, -score)))
         elif np.any((values < 0) | (values > 1)):
             raise PadUnavailable()
-        return score
+        if not math.isfinite(score) or not 0 <= score <= 1:
+            raise PadUnavailable()
+        accepted = score >= c["threshold"]
+        if self.schema == 2:
+            if not math.isclose(float(values.sum()), 1, rel_tol=0, abs_tol=1e-6):
+                raise PadUnavailable()
+            accepted = accepted and int(np.argmax(values)) == c["liveIndex"]
+        return score, accepted
+
+    def score(self, image, bbox):
+        return self.evaluate(image, bbox)[0]
 
 
 @lru_cache(maxsize=1)

@@ -233,10 +233,10 @@ def attendance_inference(img, frame_sha):
     result = engine.evaluate_enrollment_quality(img, face, quality)
     if len(result["embedding"]) != engine.DIMENSION or not all(map(math.isfinite, result["embedding"])):
         raise PadUnavailable()
-    score = pad.score(img, face.bbox)
+    score, accepted = pad.evaluate(img, face.bbox)
     if not math.isfinite(score) or not 0 <= score <= 1:
         raise PadUnavailable()
-    if score < pad.config["threshold"]:
+    if not accepted:
         raise QualityCheckError("LIVENESS_REJECTED")
     result.update(frameSha256=frame_sha, livenessScore=score, policyFingerprint=policy)
     return result

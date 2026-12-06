@@ -1,6 +1,7 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.dto.*;
 import com.pandora.coreservice.entity.AssignmentStatus;
 import com.pandora.coreservice.entity.Role;
@@ -42,6 +43,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CrudSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class AttendanceAdminMvcTest {
+    @MockitoBean
+    private UserRepository userRepository;
+
     private static final String BASE = "/api/admin/";
     private static final UUID ID = UUID.randomUUID();
     private static final LocalDate DATE = LocalDate.of(2026, 12, 25);
@@ -163,6 +167,8 @@ class AttendanceAdminMvcTest {
     }
 
     private String token(Role role) {
-        return "Bearer " + jwt.generateToken(new User(ID, "test", "unused", role, true));
+        var user = new User(ID, "test", "unused", role, true);
+        AccountSessionFixture.accept(userRepository, user);
+        return "Bearer " + jwt.generateToken(user);
     }
 }
