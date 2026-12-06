@@ -1,5 +1,6 @@
 package com.pandora.coreservice.service;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.AccountDto;
 import com.pandora.coreservice.dto.AccountDto.Account;
 import com.pandora.coreservice.dto.PageResponse;
@@ -25,6 +26,7 @@ public class AdminAccountService {
     private final UserRepository users;
     private final AttendanceAccountService links;
     private final PasswordEncoder passwords;
+    private final SecurityAudit audit;
 
     @Transactional(readOnly = true)
     public PageResponse<Account> list(UUID actorId, int page, int size) {
@@ -47,7 +49,10 @@ public class AdminAccountService {
         if (request.getEmployeeId() != null) {
             account.setEmployee(links.employeeForLink(request.getEmployeeId(), null));
         }
-        return view(users.saveAndFlush(account), session.userId());
+        var created = users.saveAndFlush(account);
+        audit.committedMutation(SecurityAudit.Action.ACCOUNT_CREATE, session.userId(), created.getId(),
+                SecurityAudit.Outcome.SUCCESS);
+        return view(created, session.userId());
     }
 
     @Transactional
@@ -72,6 +77,8 @@ public class AdminAccountService {
         if (roleChanged || enabledChanged) {
             account.revokeSessions();
         }
+        audit.committedMutation(SecurityAudit.Action.ACCOUNT_UPDATE, session.userId(), id,
+                roleChanged || enabledChanged ? SecurityAudit.Outcome.SUCCESS : SecurityAudit.Outcome.NO_CHANGE);
         return view(account, session.userId());
     }
 
@@ -81,6 +88,8 @@ public class AdminAccountService {
         var account = links.lockAdminMutation(session, id);
         account.setPasswordHash(hash);
         account.revokeSessions();
+        audit.committedMutation(SecurityAudit.Action.ACCOUNT_PASSWORD_RESET, session.userId(), id,
+                SecurityAudit.Outcome.SUCCESS);
     }
 
     private String encode(String password) {

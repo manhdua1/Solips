@@ -1,5 +1,6 @@
 package com.pandora.coreservice.service;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.entity.Employee;
 import com.pandora.coreservice.entity.Role;
 import com.pandora.coreservice.entity.User;
@@ -19,7 +20,7 @@ import static org.mockito.Mockito.*;
 class AttendanceAccountServiceTest {
     private final UserRepository users = mock(UserRepository.class);
     private final EmployeeRepository employees = mock(EmployeeRepository.class);
-    private final AttendanceAccountService accounts = new AttendanceAccountService(users, employees);
+    private final AttendanceAccountService accounts = new AttendanceAccountService(users, employees, mock(SecurityAudit.class));
     private final User user = new User(UUID.randomUUID(), "test", "unused", Role.Employee, true);
     private final User admin = new User(UUID.randomUUID(), "admin", "unused", Role.Admin, true);
     private final AccountSession session = new AccountSession(admin.getId(), 0);

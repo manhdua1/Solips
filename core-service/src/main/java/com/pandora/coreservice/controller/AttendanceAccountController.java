@@ -1,5 +1,6 @@
 package com.pandora.coreservice.controller;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.ApiResponse;
 import com.pandora.coreservice.security.AccountSession;
 import com.pandora.coreservice.service.AttendanceAccountService;
@@ -29,11 +30,17 @@ public class AttendanceAccountController {
     @PutMapping
     public ApiResponse<Link> set(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID userId,
             @Valid @RequestBody LinkRequest request) {
-        return ApiResponse.success(accounts.setLink(AccountSession.from(jwt), userId, request.employeeId()));
+        return setLink(jwt, userId, request.employeeId());
     }
 
     @DeleteMapping
     public ApiResponse<Link> remove(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID userId) {
-        return ApiResponse.success(accounts.setLink(AccountSession.from(jwt), userId, null));
+        return setLink(jwt, userId, null);
+    }
+
+    private ApiResponse<Link> setLink(Jwt jwt, UUID userId, UUID employeeId) {
+        var session = AccountSession.from(jwt);
+        return ApiResponse.success(SecurityAudit.attempt(SecurityAudit.Action.ACCOUNT_EMPLOYEE_LINK, session.userId(),
+                userId, () -> accounts.setLink(session, userId, employeeId)));
     }
 }

@@ -1,6 +1,7 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.exception.GlobalExceptionHandler;
 import com.pandora.coreservice.security.JwtService;
@@ -38,6 +39,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CorsSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class CorsSecurityMvcTest {
+    @MockitoBean private SecurityRequestLimits limits;
     @MockitoBean
     private UserRepository userRepository;
 

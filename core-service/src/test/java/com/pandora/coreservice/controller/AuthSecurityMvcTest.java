@@ -1,6 +1,9 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.exception.AppException;
+import com.pandora.coreservice.exception.ErrorCode;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.entity.TestUserFactory;
 import com.pandora.coreservice.entity.User;
 import com.pandora.coreservice.exception.GlobalExceptionHandler;
@@ -47,6 +50,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, AuthService.class, JwtService.class, GlobalExceptionHandler.class, AuthSecurityMvcTest.TestProtectedController.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + AuthSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class AuthSecurityMvcTest {
+    @MockitoBean private SecurityRequestLimits limits;
 
     // 32-byte dummy key Base64-encoded for isolated test pipeline
     public static final String TEST_SIGNING_KEY_BASE64 = "MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=";
@@ -74,9 +78,23 @@ class AuthSecurityMvcTest {
 
     @BeforeEach
     void setupUsers() {
+        when(limits.finishCredentialCheck(org.mockito.ArgumentMatchers.any(UUID.class),
+                org.mockito.ArgumentMatchers.anyBoolean())).thenReturn(SecurityRequestLimits.CredentialDecision.UNLOCKED);
         String encodedPassword = passwordEncoder.encode(rawPassword);
         activeUser = TestUserFactory.createDefaultUser(activeUserId, "alice", encodedPassword);
         disabledUser = TestUserFactory.createDisabledUser(disabledUserId, "bob_disabled", encodedPassword);
+    }
+
+    @Test
+    void sourceLimiterRunsBeforeBodyParsingAndIgnoresForwardingHeaders() throws Exception {
+        var unavailable = new AppException(ErrorCode.SECURITY_ENFORCEMENT_UNAVAILABLE);
+        org.mockito.Mockito.doThrow(unavailable).when(limits).loginSource("192.0.2.1");
+
+        mockMvc.perform(post("/api/auth/login").header("X-Forwarded-For", "192.0.2.99")
+                        .with(request -> { request.setRemoteAddr("192.0.2.1"); return request; })
+                        .contentType(MediaType.APPLICATION_JSON).content("not json"))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value(1039));
+        org.mockito.Mockito.verifyNoInteractions(userRepository);
     }
 
     private static String loginJson(String username, String password) {

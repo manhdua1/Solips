@@ -1,5 +1,6 @@
 package com.pandora.coreservice.service;
 
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.dto.DeviceDto;
 import com.pandora.coreservice.dto.FaceEmbeddingResult;
 import com.pandora.coreservice.entity.*;
@@ -46,6 +47,7 @@ class AttendanceScanWriterTest {
     private final KioskRecognitionService recognition = mock(KioskRecognitionService.class);
     private final EmployeeRepository employees = mock(EmployeeRepository.class);
     private final ShiftAssignmentRepository assignments = mock(ShiftAssignmentRepository.class);
+    private final SecurityRequestLimits limits = mock(SecurityRequestLimits.class);
     private final StringRedisTemplate redis = mock(StringRedisTemplate.class);
     @SuppressWarnings("unchecked")
     private final ValueOperations<String, String> values = mock(ValueOperations.class);
@@ -71,12 +73,13 @@ class AttendanceScanWriterTest {
         var face = mock(FaceServiceClient.class);
         when(face.inferAttendance(image, POLICY)).thenReturn(inference);
         when(values.setIfAbsent(redisKey(), request.toString(), Duration.ofSeconds(60))).thenReturn(true);
-        var service = new KioskAttendanceService(devices, logs, writer, face, CLOCK, true, POLICY);
+        var service = new KioskAttendanceService(devices, logs, writer, face, CLOCK, limits, true, POLICY);
 
         assertEquals(new DeviceDto.Receipt(true, "SUCCESS", request, NOW), service.submit(KEY, request, image));
         var row = ArgumentCaptor.forClass(AttendanceLog.class);
-        var order = inOrder(devices, face, employees, assignments, logs, values);
+        var order = inOrder(devices, limits, face, employees, assignments, logs, values);
         order.verify(devices).requireActive(KEY);
+        order.verify(limits).faceDevice(device.getId());
         order.verify(face).inferAttendance(image, POLICY);
         order.verify(devices).requireActiveForUpdate(KEY);
         order.verify(employees).findActiveByIdForUpdate(employeeId);
@@ -138,11 +141,22 @@ class AttendanceScanWriterTest {
     @Test
     void theFlagAloneCannotEnableWrites() {
         var face = mock(FaceServiceClient.class);
-        var service = new KioskAttendanceService(devices, logs, writer, face, CLOCK, true, "invalid");
+        var service = new KioskAttendanceService(devices, logs, writer, face, CLOCK, limits, true, "invalid");
         assertFalse(service.status(KEY).writeEnabled());
         assertEquals(ErrorCode.ATTENDANCE_WRITE_DISABLED,
                 assertThrows(AppException.class, () -> service.submit(KEY, request, null)).getErrorCode());
         verifyNoInteractions(face, redis);
+    }
+
+    @Test
+    void unavailableFaceQuotaPreventsInferenceAndWriterSideEffects() {
+        var face = mock(FaceServiceClient.class);
+        var service = new KioskAttendanceService(devices, logs, writer, face, CLOCK, limits, true, POLICY);
+        doThrow(new AppException(ErrorCode.SECURITY_ENFORCEMENT_UNAVAILABLE)).when(limits).faceDevice(device.getId());
+        assertEquals(ErrorCode.SECURITY_ENFORCEMENT_UNAVAILABLE,
+                assertThrows(AppException.class, () -> service.submit(KEY, request, null)).getErrorCode());
+        verifyNoInteractions(face);
+        verify(devices, never()).requireActiveForUpdate(any());
     }
 
     private String redisKey() {

@@ -1,5 +1,7 @@
 package com.pandora.coreservice.service;
 
+import com.pandora.coreservice.audit.SecurityAudit;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.dto.DeviceDto;
 import com.pandora.coreservice.entity.KioskDevice;
 import com.pandora.coreservice.exception.AppException;
@@ -22,11 +24,14 @@ class KioskAttendanceDeviceTest {
     private static final Instant NOW = Instant.parse("2026-11-29T03:00:00Z");
     private final KioskDeviceRepository repository = mock(KioskDeviceRepository.class);
     private final AttendanceLogRepository logs = mock(AttendanceLogRepository.class);
-    private final KioskDeviceService devices = new KioskDeviceService(repository, Clock.fixed(NOW, ZoneOffset.UTC));
+    private final UUID administrator = UUID.randomUUID();
+    private final SecurityAudit audit = mock(SecurityAudit.class);
+    private final SecurityRequestLimits limits = mock(SecurityRequestLimits.class);
+    private final KioskDeviceService devices = new KioskDeviceService(repository, Clock.fixed(NOW, ZoneOffset.UTC), audit);
     private final AttendanceScanWriter writer = new AttendanceScanWriter(devices, logs, null, null, null, null, null);
     private final FaceServiceClient face = mock(FaceServiceClient.class);
     private final KioskAttendanceService attendance = new KioskAttendanceService(devices, logs, writer, face,
-            Clock.fixed(NOW, ZoneOffset.UTC), false, "");
+            Clock.fixed(NOW, ZoneOffset.UTC), limits, false, "");
 
     @Test
     void issuedKeyAuthenticatesOnlyUntilRevocationAndIsNeverStored() {
@@ -36,7 +41,7 @@ class KioskAttendanceDeviceTest {
             row[0].setId(UUID.randomUUID());
             return row[0];
         });
-        var issued = devices.create(new DeviceDto.Create(" Main entrance ", null));
+        var issued = devices.create(administrator, new DeviceDto.Create(" Main entrance ", null));
         assertTrue(issued.deviceCode().startsWith("DEV-"));
         assertEquals("Main entrance", issued.name());
         assertEquals("kiosk_" + issued.secret(), issued.rawKey());
@@ -49,14 +54,17 @@ class KioskAttendanceDeviceTest {
         assertFalse(attendance.status(issued.rawKey()).writeEnabled());
         assertEquals(ErrorCode.UNAUTHENTICATED, assertThrows(AppException.class,
                 () -> attendance.status(issued.secret())).getErrorCode());
-        assertEquals(NOW, devices.revoke(issued.id()).revokedAt());
-        assertEquals(NOW, devices.revoke(issued.id()).revokedAt());
+        assertEquals(NOW, devices.revoke(administrator, issued.id()).revokedAt());
+        assertEquals(NOW, devices.revoke(administrator, issued.id()).revokedAt());
         UUID request = UUID.randomUUID();
         assertEquals(ErrorCode.ACCESS_DENIED, assertThrows(AppException.class,
                 () -> attendance.result(issued.rawKey(), request)).getErrorCode());
         assertEquals(ErrorCode.ACCESS_DENIED, assertThrows(AppException.class,
                 () -> attendance.submit(issued.rawKey(), request, null)).getErrorCode());
-        verifyNoInteractions(logs);
+        verify(audit).committedMutation(SecurityAudit.Action.DEVICE_CREATE, administrator, issued.id(), SecurityAudit.Outcome.SUCCESS);
+        verify(audit).committedMutation(SecurityAudit.Action.DEVICE_REVOKE, administrator, issued.id(), SecurityAudit.Outcome.SUCCESS);
+        verify(audit).committedMutation(SecurityAudit.Action.DEVICE_REVOKE, administrator, issued.id(), SecurityAudit.Outcome.NO_CHANGE);
+        verifyNoInteractions(logs, limits);
     }
 
     @Test
@@ -84,7 +92,7 @@ class KioskAttendanceDeviceTest {
         verify(logs, times(2)).findReceipt(foreign);
         verify(logs, times(2)).findReceipt(missing);
         verifyNoMoreInteractions(logs);
-        verifyNoInteractions(face);
+        verifyNoInteractions(face, limits);
     }
 
     private static AttendanceLogRepository.ReceiptSource receipt(UUID deviceId) {

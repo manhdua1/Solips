@@ -1,5 +1,6 @@
 package com.pandora.coreservice.controller;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.AccountDto;
 import com.pandora.coreservice.dto.AccountDto.Account;
 import com.pandora.coreservice.dto.ApiResponse;
@@ -30,19 +31,27 @@ public class AdminAccountController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<Account> create(@AuthenticationPrincipal Jwt jwt, @Valid @RequestBody AccountDto.Create request) {
-        return ApiResponse.success(accounts.create(AccountSession.from(jwt), request));
+        var session = AccountSession.from(jwt);
+        return ApiResponse.success(SecurityAudit.attempt(SecurityAudit.Action.ACCOUNT_CREATE, session.userId(), null,
+                () -> accounts.create(session, request)));
     }
 
     @PatchMapping("/{id}")
     public ApiResponse<Account> patch(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
             @Valid @RequestBody AccountDto.Patch request) {
-        return ApiResponse.success(accounts.patch(AccountSession.from(jwt), id, request));
+        var session = AccountSession.from(jwt);
+        return ApiResponse.success(SecurityAudit.attempt(SecurityAudit.Action.ACCOUNT_UPDATE, session.userId(), id,
+                () -> accounts.patch(session, id, request)));
     }
 
     @PutMapping("/{id}/password")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void resetPassword(@AuthenticationPrincipal Jwt jwt, @PathVariable UUID id,
             @Valid @RequestBody AccountDto.ResetPassword request) {
-        accounts.resetPassword(AccountSession.from(jwt), id, request);
+        var session = AccountSession.from(jwt);
+        SecurityAudit.attempt(SecurityAudit.Action.ACCOUNT_PASSWORD_RESET, session.userId(), id, () -> {
+            accounts.resetPassword(session, id, request);
+            return null;
+        });
     }
 }

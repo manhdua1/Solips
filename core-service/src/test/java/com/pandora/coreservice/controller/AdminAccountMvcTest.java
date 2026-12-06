@@ -1,6 +1,8 @@
 package com.pandora.coreservice.controller;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.entity.Employee;
 import com.pandora.coreservice.entity.Role;
 import com.pandora.coreservice.entity.User;
@@ -30,6 +32,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.*;
 import static org.springframework.http.HttpHeaders.AUTHORIZATION;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
@@ -41,6 +44,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         AuthService.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + CrudSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class AdminAccountMvcTest {
+    @MockitoBean private SecurityRequestLimits limits;
     private static final String USERS = "/api/admin/users";
     private static final String PASSWORD = "test-passphrase";
     private static final UUID ADMIN_ID = UUID.fromString("00000000-0000-0000-0000-000000000001");
@@ -52,6 +56,7 @@ class AdminAccountMvcTest {
     @Autowired private PasswordEncoder passwords;
     @MockitoBean private UserRepository users;
     @MockitoBean private EmployeeRepository employees;
+    @MockitoBean private SecurityAudit audit;
 
     private final User admin = new User(ADMIN_ID, "admin", "unused", Role.Admin, true);
     private final User target = new User(USER_ID, "target", "unused", Role.Admin, true);
@@ -59,6 +64,8 @@ class AdminAccountMvcTest {
 
     @BeforeEach
     void setUp() {
+        when(limits.finishCredentialCheck(any(UUID.class), anyBoolean()))
+                .thenReturn(SecurityRequestLimits.CredentialDecision.UNLOCKED);
         AccountSessionFixture.accept(users, admin);
         AccountSessionFixture.accept(users, target);
         when(users.findForUpdateById(ADMIN_ID)).thenReturn(Optional.of(admin));
@@ -117,6 +124,8 @@ class AdminAccountMvcTest {
         mvc.perform(post(USERS).header(AUTHORIZATION, adminToken).contentType(APPLICATION_JSON).content(body))
                 .andExpect(status().isConflict());
         verify(users, times(1)).saveAndFlush(any(User.class));
+        verify(audit).committedMutation(SecurityAudit.Action.ACCOUNT_CREATE, ADMIN_ID, USER_ID, SecurityAudit.Outcome.SUCCESS);
+        verifyNoMoreInteractions(audit);
     }
 
     @Test

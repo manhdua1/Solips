@@ -1,5 +1,6 @@
 package com.pandora.coreservice.service;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.DeviceDto;
 import com.pandora.coreservice.dto.PageResponse;
 import com.pandora.coreservice.entity.KioskDevice;
@@ -31,9 +32,10 @@ public class KioskDeviceService {
 
     private final KioskDeviceRepository devices;
     private final Clock attendanceClock;
+    private final SecurityAudit audit;
 
     @Transactional
-    public DeviceDto.Issued create(DeviceDto.Create input) {
+    public DeviceDto.Issued create(UUID actorId, DeviceDto.Create input) {
         KioskDevice device = new KioskDevice();
         device.setName(input.name().strip());
         String code = input.deviceCode() == null ? "DEV-" + UUID.randomUUID() : input.deviceCode().strip();
@@ -48,6 +50,7 @@ public class KioskDeviceService {
         String rawKey = KEY_PREFIX + secret;
         device.setKeyHash(hash(rawKey));
         device = devices.saveAndFlush(device);
+        audit.committedMutation(SecurityAudit.Action.DEVICE_CREATE, actorId, device.getId(), SecurityAudit.Outcome.SUCCESS);
         return new DeviceDto.Issued(device.getId(), device.getDeviceCode(), device.getName(), device.getStatus(),
                 device.getCreatedAt(), rawKey, secret);
     }
@@ -62,19 +65,26 @@ public class KioskDeviceService {
     }
 
     @Transactional
-    public DeviceDto.View rename(UUID id, DeviceDto.Rename input) {
+    public DeviceDto.View rename(UUID actorId, UUID id, DeviceDto.Rename input) {
         KioskDevice device = forUpdate(id);
-        device.setName(input.name().strip());
+        String name = input.name().strip();
+        boolean changed = !name.equals(device.getName());
+        device.setName(name);
+        audit.committedMutation(SecurityAudit.Action.DEVICE_RENAME, actorId, id,
+                changed ? SecurityAudit.Outcome.SUCCESS : SecurityAudit.Outcome.NO_CHANGE);
         return view(device);
     }
 
     @Transactional
-    public DeviceDto.View revoke(UUID id) {
+    public DeviceDto.View revoke(UUID actorId, UUID id) {
         KioskDevice device = forUpdate(id);
-        if (device.getStatus() == KioskDevice.Status.ACTIVE) {
+        boolean changed = device.getStatus() == KioskDevice.Status.ACTIVE;
+        if (changed) {
             device.setStatus(KioskDevice.Status.REVOKED);
             device.setRevokedAt(attendanceClock.instant());
         }
+        audit.committedMutation(SecurityAudit.Action.DEVICE_REVOKE, actorId, id,
+                changed ? SecurityAudit.Outcome.SUCCESS : SecurityAudit.Outcome.NO_CHANGE);
         return view(device);
     }
 

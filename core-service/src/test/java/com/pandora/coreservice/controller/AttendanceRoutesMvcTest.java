@@ -70,7 +70,7 @@ class AttendanceRoutesMvcTest {
 
     @Test
     void creationIsNoStoreAndBothRevocationRoutesOmitCredentials() throws Exception {
-        when(devices.create(new DeviceDto.Create("Front door", null))).thenReturn(
+        when(devices.create(any(UUID.class), eq(new DeviceDto.Create("Front door", null)))).thenReturn(
                 new DeviceDto.Issued(ID, "DEV-1", "Front door", Status.ACTIVE, NOW, "issued-key", "issued-secret"));
         mvc.perform(post(DEVICES).header("Authorization", token(Role.Admin)).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"name\":\"Front door\"}"))
@@ -78,7 +78,7 @@ class AttendanceRoutesMvcTest {
                 .andExpect(jsonPath("$.result.rawKey").value("issued-key"))
                 .andExpect(jsonPath("$.result.secret").value("issued-secret"));
 
-        when(devices.revoke(ID)).thenReturn(new DeviceDto.View(ID, "DEV-1", "Front door", Status.REVOKED, NOW, NOW));
+        when(devices.revoke(any(UUID.class), eq(ID))).thenReturn(new DeviceDto.View(ID, "DEV-1", "Front door", Status.REVOKED, NOW, NOW));
         for (var request : List.of(delete(DEVICES + "/" + ID), post(DEVICES + "/" + ID + "/revoke"))) {
             mvc.perform(request.header("Authorization", token(Role.Admin))).andExpect(status().isOk())
                     .andExpect(jsonPath("$.result.status").value("REVOKED"))

@@ -1,11 +1,14 @@
 package com.pandora.coreservice.controller;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.ApiResponse;
 import com.pandora.coreservice.dto.FaceDeleteRequest;
 import com.pandora.coreservice.dto.FaceEnrollmentResponse;
 import com.pandora.coreservice.dto.FaceQualityCheckResponse;
 import com.pandora.coreservice.exception.AppException;
 import com.pandora.coreservice.exception.ErrorCode;
+import com.pandora.coreservice.security.AccountSession;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.service.FaceEnrollmentService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -15,7 +18,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.Authentication;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.validation.annotation.Validated;
@@ -43,6 +45,7 @@ import java.util.UUID;
 public class FaceEnrollmentController {
 
     private final FaceEnrollmentService faceEnrollmentService;
+    private final SecurityRequestLimits limits;
 
     @GetMapping
     public ResponseEntity<ApiResponse<FaceEnrollmentResponse>> getStatus(
@@ -57,7 +60,6 @@ public class FaceEnrollmentController {
     public ResponseEntity<ApiResponse<FaceEnrollmentResponse>> enroll(
             @PathVariable("id") UUID id,
             @AuthenticationPrincipal Jwt jwt,
-            Authentication authentication,
             @RequestParam("images") List<MultipartFile> images,
             @RequestParam(name = "expectedRevision", required = true) @NotNull @PositiveOrZero Long expectedRevision,
             HttpServletRequest request) {
@@ -75,10 +77,11 @@ public class FaceEnrollmentController {
             }
         }
 
-        UUID adminId = extractActorId(jwt, authentication);
-        FaceEnrollmentResponse response = faceEnrollmentService.enroll(
-                id, adminId, images, expectedRevision
-        );
+        UUID adminId = AccountSession.from(jwt).userId();
+        var response = SecurityAudit.face(SecurityAudit.Action.FACE_ENROLL, adminId, id, () -> {
+            limits.faceActor(adminId);
+            return faceEnrollmentService.enroll(id, adminId, images, expectedRevision);
+        });
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(ApiResponse.success(response));
@@ -87,8 +90,10 @@ public class FaceEnrollmentController {
     @DeleteMapping
     public ResponseEntity<ApiResponse<FaceEnrollmentResponse>> delete(
             @PathVariable("id") UUID id,
+            @AuthenticationPrincipal Jwt jwt,
             @Valid @RequestBody(required = true) FaceDeleteRequest request) {
-        FaceEnrollmentResponse response = faceEnrollmentService.delete(id, request);
+        var response = SecurityAudit.face(SecurityAudit.Action.FACE_DELETE, AccountSession.from(jwt).userId(), id,
+                () -> faceEnrollmentService.delete(id, request));
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(ApiResponse.success(response));
@@ -97,6 +102,7 @@ public class FaceEnrollmentController {
     @PostMapping(path = "/quality", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<ApiResponse<FaceQualityCheckResponse>> checkQuality(
             @PathVariable("id") UUID id,
+            @AuthenticationPrincipal Jwt jwt,
             @RequestParam("image") MultipartFile image,
             HttpServletRequest request) {
 
@@ -113,32 +119,13 @@ public class FaceEnrollmentController {
             }
         }
 
-        FaceQualityCheckResponse response = faceEnrollmentService.checkQuality(id, image);
+        UUID adminId = AccountSession.from(jwt).userId();
+        var response = SecurityAudit.face(SecurityAudit.Action.FACE_QUALITY, adminId, id, () -> {
+            limits.faceActor(adminId);
+            return faceEnrollmentService.checkQuality(id, image);
+        });
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(ApiResponse.success(response));
-    }
-
-    private UUID extractActorId(Jwt jwt, Authentication authentication) {
-        String subject = null;
-        if (jwt != null && jwt.getSubject() != null && !jwt.getSubject().isBlank()) {
-            subject = jwt.getSubject();
-        } else if (authentication != null) {
-            if (authentication.getPrincipal() instanceof Jwt principalJwt
-                    && principalJwt.getSubject() != null
-                    && !principalJwt.getSubject().isBlank()) {
-                subject = principalJwt.getSubject();
-            } else if (authentication.getName() != null && !authentication.getName().isBlank()) {
-                subject = authentication.getName();
-            }
-        }
-        if (subject == null) {
-            throw new AppException(ErrorCode.UNAUTHENTICATED);
-        }
-        try {
-            return UUID.fromString(subject.trim());
-        } catch (IllegalArgumentException e) {
-            throw new AppException(ErrorCode.UNAUTHENTICATED);
-        }
     }
 }

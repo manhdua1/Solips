@@ -1,6 +1,7 @@
 package com.pandora.coreservice.controller;
 
 import com.pandora.coreservice.config.SecurityConfig;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.dto.FaceDeleteRequest;
 import com.pandora.coreservice.dto.FaceEnrollmentResponse;
@@ -9,6 +10,8 @@ import com.pandora.coreservice.dto.FaceBoxDto;
 import com.pandora.coreservice.dto.FaceQualityDto;
 import com.pandora.coreservice.entity.Role;
 import com.pandora.coreservice.entity.User;
+import com.pandora.coreservice.exception.AppException;
+import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.exception.GlobalExceptionHandler;
 import com.pandora.coreservice.security.JwtService;
 import com.pandora.coreservice.service.FaceEnrollmentService;
@@ -48,6 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import({SecurityConfig.class, JwtService.class, GlobalExceptionHandler.class})
 @TestPropertySource(properties = "JWT_SIGNING_KEY=" + FaceEnrollmentSecurityMvcTest.TEST_SIGNING_KEY_BASE64)
 class FaceEnrollmentSecurityMvcTest {
+    @MockitoBean private SecurityRequestLimits limits;
     @MockitoBean
     private UserRepository userRepository;
 
@@ -83,6 +87,22 @@ class FaceEnrollmentSecurityMvcTest {
         managerToken = jwtService.generateToken(manager);
         AccountSessionFixture.accept(userRepository, employee);
         employeeToken = jwtService.generateToken(employee);
+    }
+
+    @Test
+    void qualityAndEnrollmentUseTheSameActorBudgetBeforeCallingTheFaceService() throws Exception {
+        org.mockito.Mockito.doThrow(new AppException(ErrorCode.SECURITY_ENFORCEMENT_UNAVAILABLE))
+                .when(limits).faceActor(adminUserId);
+        var quality = new MockMultipartFile("image", "frame.jpg", "image/jpeg", new byte[]{1});
+        var enrollment = new MockMultipartFile("images", "frame.jpg", "image/jpeg", new byte[]{1});
+        mockMvc.perform(multipart("/api/employees/{id}/face/quality", sampleEmployeeId).file(quality)
+                        .header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isServiceUnavailable());
+        mockMvc.perform(multipart(HttpMethod.PUT, "/api/employees/{id}/face", sampleEmployeeId).file(enrollment)
+                        .param("expectedRevision", "0").header("Authorization", "Bearer " + adminToken))
+                .andExpect(status().isServiceUnavailable());
+        org.mockito.Mockito.verify(limits, org.mockito.Mockito.times(2)).faceActor(adminUserId);
+        verifyNoInteractions(faceEnrollmentService);
     }
 
     private static String validDeleteJson() {

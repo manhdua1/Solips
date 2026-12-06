@@ -8,6 +8,7 @@ import com.pandora.coreservice.exception.AppException;
 import com.pandora.coreservice.exception.ErrorCode;
 import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.security.JwtService;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -38,11 +39,15 @@ class AuthServiceTest {
     @Mock
     private JwtService jwtService;
 
+    @Mock
+    private SecurityRequestLimits limits;
+
     private AuthService authService;
 
     @BeforeEach
     void setUp() {
-        authService = new AuthService(userRepository, passwordEncoder, jwtService);
+        when(passwordEncoder.encode(any())).thenReturn("dummy-hash");
+        authService = new AuthService(userRepository, passwordEncoder, jwtService, limits);
     }
 
     @Test
@@ -53,6 +58,7 @@ class AuthServiceTest {
 
         when(userRepository.findByUsername("valid_user")).thenReturn(Optional.of(user));
         when(passwordEncoder.matches("raw_secret_pw", "$2a$10$hashed_password")).thenReturn(true);
+        when(limits.finishCredentialCheck(id, true)).thenReturn(SecurityRequestLimits.CredentialDecision.UNLOCKED);
         when(jwtService.generateToken(user)).thenReturn("mock.jwt.token");
         when(jwtService.getTokenType()).thenReturn("Bearer");
         when(jwtService.getExpiresIn()).thenReturn(3600L);
@@ -65,7 +71,9 @@ class AuthServiceTest {
         assertThat(response.getTokenType()).isEqualTo("Bearer");
         assertThat(response.getExpiresIn()).isEqualTo(3600L);
 
-        verify(jwtService).generateToken(user);
+        var calls = org.mockito.Mockito.inOrder(limits, jwtService);
+        calls.verify(limits).finishCredentialCheck(id, true);
+        calls.verify(jwtService).generateToken(user);
     }
 
     @Test
@@ -91,6 +99,7 @@ class AuthServiceTest {
 
         when(userRepository.findByUsername("valid_user")).thenReturn(Optional.of(user));
         when(passwordEncoder.matches("wrong_pw", "$2a$10$hashed_password")).thenReturn(false);
+        when(limits.finishCredentialCheck(id, false)).thenReturn(SecurityRequestLimits.CredentialDecision.NEWLY_LOCKED);
 
         LoginRequest request = new LoginRequest("valid_user", "wrong_pw");
 
@@ -99,6 +108,20 @@ class AuthServiceTest {
                 .hasMessage("Invalid credentials")
                 .satisfies(ex -> assertThat(((AppException) ex).getErrorCode()).isEqualTo(ErrorCode.INVALID_CREDENTIALS));
 
+        verify(jwtService, never()).generateToken(any());
+    }
+
+    @Test
+    void aConcurrentLockWinningDuringPasswordVerificationStillPreventsTokenIssue() {
+        UUID id = UUID.randomUUID();
+        User user = TestUserFactory.createDefaultUser(id, "valid_user", "hash");
+        when(userRepository.findByUsername("VALID_USER")).thenReturn(Optional.of(user));
+        when(passwordEncoder.matches("correct", "hash")).thenReturn(true);
+        when(limits.finishCredentialCheck(id, true)).thenReturn(SecurityRequestLimits.CredentialDecision.LOCKED);
+
+        assertThatThrownBy(() -> authService.login(new LoginRequest("VALID_USER", "correct")))
+                .isInstanceOf(AppException.class).hasMessage("Invalid credentials");
+        verify(limits).accountLocked(id);
         verify(jwtService, never()).generateToken(any());
     }
 

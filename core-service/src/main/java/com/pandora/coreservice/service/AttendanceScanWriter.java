@@ -32,11 +32,14 @@ public class AttendanceScanWriter {
     private final Clock attendanceClock;
 
     @Transactional(readOnly = true)
-    public Optional<DeviceDto.Receipt> replay(String key, UUID requestId) {
+    public ReplayCheck replay(String key, UUID requestId) {
         var device = devices.requireActive(key);
-        return logs.findReceipt(requestId).map(row -> KioskAttendanceService.ownedReceipt(
+        var receipt = logs.findReceipt(requestId).map(row -> KioskAttendanceService.ownedReceipt(
                 device, requestId, row, ErrorCode.INVALID_REQUEST));
+        return new ReplayCheck(device.getId(), receipt);
     }
+
+    public record ReplayCheck(UUID deviceId, Optional<DeviceDto.Receipt> receipt) {}
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public DeviceDto.Receipt write(String key, UUID requestId, Instant scanTime,

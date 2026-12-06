@@ -1,16 +1,20 @@
 package com.pandora.coreservice.config;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.dto.DeviceDto;
 import com.pandora.coreservice.repo.UserRepository;
 import com.pandora.coreservice.security.AccountSession;
 import com.pandora.coreservice.security.JwtAccessDeniedHandler;
 import com.pandora.coreservice.security.JwtAuthenticationEntryPoint;
+import com.pandora.coreservice.security.LoginRequestLimitFilter;
+import com.pandora.coreservice.security.SecurityRequestLimits;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -26,6 +30,7 @@ import org.springframework.security.oauth2.jwt.JwtEncoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtEncoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
@@ -126,6 +131,7 @@ public class SecurityConfig {
         configuration.setAllowedOrigins(origins);
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
+        configuration.setExposedHeaders(List.of(HttpHeaders.RETRY_AFTER, SecurityAudit.CORRELATION_HEADER));
         configuration.setAllowCredentials(false);
         configuration.setMaxAge(3600L);
 
@@ -145,9 +151,13 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
                                                    JwtAuthenticationEntryPoint entryPoint,
                                                    JwtAccessDeniedHandler accessDeniedHandler,
-                                                   JwtAuthenticationConverter jwtAuthenticationConverter) throws Exception {
+                                                   JwtAuthenticationConverter jwtAuthenticationConverter,
+                                                   ObjectProvider<SecurityRequestLimits> limits,
+                                                   ObjectProvider<ObjectMapper> mapper) throws Exception {
         http
                 .cors(Customizer.withDefaults())
+                .addFilterBefore(new LoginRequestLimitFilter(limits, mapper.getIfAvailable(ObjectMapper::new)),
+                        BearerTokenAuthenticationFilter.class)
                 .csrf(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .formLogin(AbstractHttpConfigurer::disable)

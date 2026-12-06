@@ -1,5 +1,6 @@
 package com.pandora.coreservice.service;
 
+import com.pandora.coreservice.audit.SecurityAudit;
 import com.pandora.coreservice.entity.Employee;
 import com.pandora.coreservice.entity.Role;
 import com.pandora.coreservice.entity.User;
@@ -21,6 +22,7 @@ import java.util.UUID;
 public class AttendanceAccountService {
     private final UserRepository users;
     private final EmployeeRepository employees;
+    private final SecurityAudit audit;
 
     public record Link(UUID userId, UUID employeeId) {}
 
@@ -33,10 +35,13 @@ public class AttendanceAccountService {
     public Link setLink(AccountSession session, UUID userId, UUID employeeId) {
         var user = lockAdminMutation(session, userId);
         var employee = employeeId == null ? null : employeeForLink(employeeId, userId);
-        if (!Objects.equals(view(user).employeeId(), employeeId)) {
+        boolean changed = !Objects.equals(view(user).employeeId(), employeeId);
+        if (changed) {
             user.setEmployee(employee);
             user.revokeSessions();
         }
+        audit.committedMutation(SecurityAudit.Action.ACCOUNT_EMPLOYEE_LINK, session.userId(), userId,
+                changed ? SecurityAudit.Outcome.SUCCESS : SecurityAudit.Outcome.NO_CHANGE);
         return view(user);
     }
 
