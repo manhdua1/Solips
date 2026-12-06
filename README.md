@@ -1,5 +1,7 @@
 # Solips
 
+For optional VS Code testing, see the [local synthetic QA MCP setup](docs/qa-mcp.md).
+
 ## Authentication & Security
 
 The core service implements stateless JWT-based authentication using Spring Security OAuth2 Resource Server with JOSE Nimbus HS256 algorithm pinning.
