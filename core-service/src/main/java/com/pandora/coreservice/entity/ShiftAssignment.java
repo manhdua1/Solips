@@ -16,6 +16,7 @@ import java.util.UUID;
 @Entity
 @Table(name = "shift_assignments", indexes = {
         @Index(name = "ix_assignment_date_id", columnList = "assignment_date,id"),
+        @Index(name = "ix_assignment_status_date", columnList = "status,assignment_date"),
         @Index(name = "ix_assignment_employee_date", columnList = "employee_id,status,assignment_date,period"),
         @Index(name = "ix_assignment_employee_window", columnList = "employee_id,status,window_end_utc")
 })
