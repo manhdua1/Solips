@@ -30,7 +30,6 @@ class FaceEngine:
         self.model_name = model
         self.det_size = det_size
         self._model_version: Optional[str] = None
-        self._attendance_artifacts = None
         self.app = None
         self._init_lock = threading.Lock()
 
@@ -68,21 +67,18 @@ class FaceEngine:
                 except Exception:
                     pass
 
-        # Return controlled unavailable if real model artifact cannot be located
-        self._model_version = "UNAVAILABLE"
-        return self._model_version
+        # A missing or unreadable model may become available on a later attempt.
+        return "UNAVAILABLE"
 
     def attendance_artifacts(self):
-        if self._attendance_artifacts is None:
-            # Attendance never provisions the InsightFace bundle on demand.
-            if not (Path.home() / ".insightface" / "models" / self.model_name).is_dir():
-                raise ValueError("Face artifacts unavailable")
-            self._load_app()
-            self._attendance_artifacts = {
-                name: hashlib.sha256(Path(self.app.models[name].model_file).read_bytes()).hexdigest()
-                for name in ("detection", "recognition")
-            }
-        return self._attendance_artifacts
+        # Attendance never provisions the InsightFace bundle on demand.
+        if not (Path.home() / ".insightface" / "models" / self.model_name).is_dir():
+            raise ValueError("Face artifacts unavailable")
+        self._load_app()
+        return {
+            name: hashlib.sha256(Path(self.app.models[name].model_file).read_bytes()).hexdigest()
+            for name in ("detection", "recognition")
+        }
 
     @staticmethod
     def decode(data: bytes) -> np.ndarray:

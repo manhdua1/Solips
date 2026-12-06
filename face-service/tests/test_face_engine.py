@@ -1,5 +1,9 @@
+import hashlib
 import os
 import unittest
+from pathlib import Path
+from unittest.mock import patch
+
 import cv2
 import numpy as np
 
@@ -86,6 +90,16 @@ class TestFaceEngineQuality(unittest.TestCase):
     def tearDown(self):
         os.environ.clear()
         os.environ.update(self.orig_environ)
+
+    def test_model_version_recovers_after_artifact_becomes_readable(self):
+        artifact = b"synthetic recognition model"
+        with (patch.object(Path, "exists", return_value=True),
+              patch.object(Path, "is_file", return_value=True),
+              patch.object(Path, "read_bytes", side_effect=OSError("unavailable")) as read_bytes):
+            self.assertEqual(self.engine.get_model_version(), "UNAVAILABLE")
+            read_bytes.side_effect = None
+            read_bytes.return_value = artifact
+            self.assertEqual(self.engine.get_model_version(), hashlib.sha256(artifact).hexdigest())
 
     def test_valid_face_quality_evaluation(self):
         img = create_test_image(width=400, height=400, face_box=(50, 50, 250, 250), face_type="valid")

@@ -1,8 +1,9 @@
 import hashlib
+import io
 import json
 import os
-import tempfile
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -21,62 +22,104 @@ class TestAttendanceInference(unittest.TestCase):
         self.frame = encode_image(create_test_image(), ".png")
         self.face = DummyFace(bbox=(50, 50, 250, 250))
         self.client = TestClient(main.app)
-        self.engine = Mock()
-        self.engine.det_size = (640, 640)
         engine = main.FaceEngine()
+        self.engine = Mock(wraps=engine)
         self.engine.MODEL_ID = engine.MODEL_ID
         self.engine.PREPROCESSING_VERSION = engine.PREPROCESSING_VERSION
         self.engine.DIMENSION = engine.DIMENSION
+        self.engine.det_size = engine.det_size
         self.engine.analyze.return_value = [self.face]
         self.engine.attendance_artifacts.return_value = {"detection": "d" * 64, "recognition": "a" * 64}
-        self.engine.get_model_version.return_value = "a" * 64
-        with patch.object(engine, "get_model_version", return_value="a" * 64):
-            result = engine.evaluate_enrollment_quality(create_test_image(), self.face)
-        self.engine.evaluate_enrollment_quality.return_value = result
-        self.pad = Mock(profile_sha="c" * 64, config={"threshold": 0.75})
+        self.enterContext(patch.object(engine, "get_model_version", return_value="a" * 64))
+        self.pad = Mock(profile_sha="c" * 64)
         self.pad.evaluate.return_value = (0.75, True)
+        self.enterContext(patch.object(main, "_attendance_policy", None))
+        self.enterContext(patch.object(main, "engine", self.engine))
+        self.enterContext(patch.dict(os.environ, {"FACE_SERVICE_SECRET": "test-key"}, clear=True))
 
-    def request(self, key="test-key"):
+    def request(self, key="test-key", frame=None):
         return self.client.post("/attendance/infer", headers={"X-Internal-Service-Key": key},
-                                files={"file": ("test.png", self.frame, "image/png")})
+                                files={"file": ("test.png", self.frame if frame is None else frame, "image/png")})
+
+    def assert_error(self, response, status, detail):
+        self.assertEqual(response.status_code, status)
+        self.assertEqual(response.json(), {"detail": detail})
 
     def test_auth_and_missing_artifact_fail_closed_before_face_analysis(self):
-        with (patch.object(main, "engine", self.engine),
-              patch.dict(os.environ, {"FACE_SERVICE_SECRET": ""}, clear=True)):
-            self.assertEqual(self.request().status_code, 503)
-        with (patch.object(main, "engine", self.engine),
-              patch.dict(os.environ, {"FACE_SERVICE_SECRET": "test-key"}, clear=True)):
-            self.assertEqual(self.request("invalid").status_code, 401)
-            self.assertEqual(self.request().status_code, 503)
+        with patch.dict(os.environ, {"FACE_SERVICE_SECRET": ""}):
+            self.assert_error(self.request(), 503, "CONFIG_UNAVAILABLE")
+        self.assert_error(self.request("invalid"), 401, "UNAUTHORIZED")
+        self.assert_error(self.request(), 503, "ATTENDANCE_INFERENCE_UNAVAILABLE")
         self.engine.analyze.assert_not_called()
 
     def test_same_frame_quality_embedding_and_pad_with_effective_policy_pin(self):
-        with (patch.object(main, "engine", self.engine), patch.object(main, "configured_pad", return_value=self.pad),
-              patch.dict(os.environ, {"FACE_SERVICE_SECRET": "test-key"}, clear=True)):
+        with patch.object(main, "configured_pad", return_value=self.pad) as load:
             first = self.request()
             self.assertEqual(first.status_code, 200, first.text)
             result = first.json()
+            self.assertEqual(set(result), {"embedding", "dimension", "modelId", "modelVersion", "preprocessingVersion",
+                                           "quality", "frameSha256", "livenessScore", "policyFingerprint"})
             self.assertEqual(result["frameSha256"], hashlib.sha256(self.frame).hexdigest())
             self.assertEqual(result["livenessScore"], 0.75)
             self.assertEqual(len(result["embedding"]), 512)
-            image = self.engine.analyze.call_args.args[0]
-            self.assertIs(image, self.engine.evaluate_enrollment_quality.call_args.args[0])
+            expected = fingerprint("c" * 64, main.FaceEngine.quality_policy(),
+                                   {"id": "buffalo_l", "preprocessing": "enrollment-v1", "dimension": 512,
+                                    "detectionSize": (640, 640), "detection": "d" * 64, "recognition": "a" * 64},
+                                   [main.MAX_IMAGE_BYTES, main.MAX_SIDE, main.MAX_PIXELS, main.MAX_REQUEST_BYTES])
+            self.assertEqual(result["policyFingerprint"], expected)
+            image, _, quality = self.engine.evaluate_enrollment_quality.call_args.args
+            self.assertIs(image, self.engine.analyze.call_args.args[0])
             self.assertIs(image, self.pad.evaluate.call_args.args[0])
-            with patch.dict(os.environ, {"MIN_FACE_WIDTH": "140"}):
-                changed = self.request().json()
-            self.assertNotEqual(result["policyFingerprint"], changed["policyFingerprint"])
+            with self.assertRaises(TypeError):
+                quality["min_width"] = 201
 
-    def test_rejection_does_not_return_embedding_and_nan_is_unavailable(self):
-        with (patch.object(main, "engine", self.engine), patch.object(main, "configured_pad", return_value=self.pad),
-              patch.dict(os.environ, {"FACE_SERVICE_SECRET": "test-key"}, clear=True)):
-            self.pad.evaluate.return_value = (0.75, False)
-            rejected = self.request()
-            self.assertEqual(rejected.status_code, 422)
-            self.assertEqual(rejected.json(), {"detail": "LIVENESS_REJECTED"})
-            self.pad.evaluate.return_value = (float("nan"), True)
-            self.assertEqual(self.request().status_code, 503)
+            with patch.dict(os.environ, {"MIN_FACE_WIDTH": "201"}):
+                self.assertEqual(self.request().json(), result)
+                load.assert_called_once_with()
+                self.engine.attendance_artifacts.assert_called_once_with()
+                self.assertEqual(self.engine.analyze.call_count, 2)
+                self.assertEqual(self.pad.evaluate.call_count, 2)
+                # Reset only the snapshot to simulate a new process reading changed thresholds.
+                with patch.object(main, "_attendance_policy", None):
+                    self.assert_error(self.request(), 422, "FACE_TOO_SMALL")
+                    self.assertNotEqual(main.attendance_policy()[2], expected)
+
+    def test_invalid_policy_and_missing_face_artifacts_retry_until_valid(self):
+        with patch.object(main, "configured_pad", return_value=self.pad) as load:
+            with patch.dict(os.environ, {"MIN_BRIGHTNESS": "nan"}):
+                self.assert_error(self.request(), 503, "ATTENDANCE_INFERENCE_UNAVAILABLE")
+            load.assert_not_called()
+            with patch.object(self.engine, "attendance_artifacts", side_effect=OSError("artifact unavailable")):
+                self.assert_error(self.request(), 503, "ATTENDANCE_INFERENCE_UNAVAILABLE")
+            with patch.object(self.engine, "get_model_version", return_value="b" * 64):
+                self.assert_error(self.request(), 503, "ATTENDANCE_INFERENCE_UNAVAILABLE")
+            self.engine.analyze.assert_not_called()
+            self.assertEqual(self.request().status_code, 200)
+
+    def test_warm_policy_still_rejects_dim_and_multi_person_frames(self):
+        with patch.object(main, "configured_pad", return_value=self.pad):
+            self.assertEqual(self.request().status_code, 200)
+            dim_frame = encode_image(create_test_image(face_type="dark"), ".png")
+            self.assert_error(self.request(frame=dim_frame), 422, "ILLUMINATION_POOR")
             self.engine.analyze.return_value = [self.face, self.face]
-            self.assertEqual(self.request().json(), {"detail": "MULTIPLE_FACES"})
+            self.assert_error(self.request(), 422, "MULTIPLE_FACES")
+            self.assertEqual(self.engine.evaluate_enrollment_quality.call_count, 2)
+            self.pad.evaluate.assert_called_once()
+
+    def test_inference_failures_do_not_return_embeddings_or_prevent_retry(self):
+        with patch.object(main, "configured_pad", return_value=self.pad) as load:
+            self.pad.evaluate.return_value = (0.75, False)
+            self.assert_error(self.request(), 422, "LIVENESS_REJECTED")
+            self.pad.evaluate.return_value = (float("nan"), True)
+            self.assert_error(self.request(), 503, "ATTENDANCE_INFERENCE_UNAVAILABLE")
+            self.pad.evaluate.return_value = (0.8, True)
+            self.engine.analyze.side_effect = RuntimeError("inference backend unavailable")
+            self.assert_error(self.request(), 503, "ATTENDANCE_INFERENCE_UNAVAILABLE")
+            self.engine.analyze.side_effect = None
+            response = self.request()
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["livenessScore"], 0.8)
+            load.assert_called_once_with()
 
 
 class TestPadArtifact(unittest.TestCase):
@@ -91,21 +134,19 @@ class TestPadArtifact(unittest.TestCase):
         session.get_outputs.return_value = [SimpleNamespace(name="scores", type="tensor(float)", shape=[1, 2])]
         session.run.return_value = [np.array([[0, 1]], dtype=np.float32)]
         factory = Mock(return_value=session)
-        with tempfile.TemporaryDirectory() as directory:
-            profile = Path(directory) / "profile.json"
-            artifact = Path(directory) / "pad.onnx"
-            raw = json.dumps(self.CONFIG).encode()
-            profile.write_bytes(raw)
-            artifact.write_bytes(b"unverified")
-            with patch.dict("sys.modules", {"onnxruntime": SimpleNamespace(InferenceSession=factory)}):
-                with self.assertRaises(PadUnavailable):
-                    load_pad(str(profile), digest(raw), str(artifact))
-                artifact.write_bytes(b"synthetic")
-                with self.assertRaises(PadUnavailable):
-                    load_pad(str(profile), "b" * 64, str(artifact))
-                factory.assert_not_called()
-                pad = load_pad(str(profile), digest(raw), str(artifact))
-                factory.assert_called_once_with(b"synthetic", providers=["CPUExecutionProvider"])
+        profile, artifact = "profile.json", "pad.onnx"
+        raw = json.dumps(self.CONFIG).encode()
+        files = {profile: raw, artifact: b"unverified"}
+        with (patch.object(Path, "open", autospec=True, side_effect=lambda path, mode: io.BytesIO(files[path.name])),
+              patch.dict("sys.modules", {"onnxruntime": SimpleNamespace(InferenceSession=factory)})):
+            with self.assertRaises(PadUnavailable):
+                load_pad(profile, digest(raw), artifact)
+            files[artifact] = b"synthetic"
+            with self.assertRaises(PadUnavailable):
+                load_pad(profile, "b" * 64, artifact)
+            factory.assert_not_called()
+            pad = load_pad(profile, digest(raw), artifact)
+            factory.assert_called_once_with(b"synthetic", providers=["CPUExecutionProvider"])
 
         img = np.zeros((3, 3, 3), dtype=np.uint8)
         img[1:, 1:] = [1, 2, 3]
@@ -116,6 +157,22 @@ class TestPadArtifact(unittest.TestCase):
         session.run.return_value = [np.array([[0, np.inf]])]
         with self.assertRaises(PadUnavailable):
             pad.score(img, [1, 1, 3, 3])
+
+    def test_validated_pad_configuration_cannot_drift_from_its_pin(self):
+        session = Mock()
+        session.get_inputs.return_value = [SimpleNamespace(name="pixels", type="tensor(float)", shape=[1, 3, 2, 2])]
+        session.get_outputs.return_value = [SimpleNamespace(name="scores", type="tensor(float)", shape=[1, 2])]
+        config = dict(self.CONFIG, mean=[0, 0, 0])
+        pad = PadModel(config, "a" * 64, b"synthetic", Mock(return_value=session))
+        config["threshold"] = 0.9
+        config["mean"][0] = 10
+        session.run.return_value = [np.array([[0, 1]], dtype=np.float32)]
+        self.assertTrue(pad.evaluate(np.zeros((2, 2, 3), dtype=np.uint8), (0, 0, 2, 2))[1])
+        self.assertFalse(session.run.call_args.args[1]["pixels"].any())
+        with self.assertRaises(TypeError):
+            pad.config["threshold"] = 0.9
+        with self.assertRaises(FrozenInstanceError):
+            pad.profile_sha = "b" * 64
 
     def test_missing_preprocessing_is_not_defaulted(self):
         config = self.CONFIG.copy()

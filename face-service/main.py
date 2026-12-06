@@ -3,6 +3,8 @@ import asyncio
 import math
 import os
 import secrets
+from threading import Lock
+from types import MappingProxyType
 
 import cv2
 import numpy as np
@@ -202,14 +204,18 @@ async def enrollment_quality(request: Request, file: UploadFile = File(...)):
         raise HTTPException(status_code=422, detail=str(e))
 
 
-def attendance_policy():
-    pad = configured_pad()
-    quality = FaceEngine.quality_policy()
+_attendance_policy = None
+_attendance_policy_lock = Lock()
+
+
+def _validate_attendance_policy():
+    quality = dict(FaceEngine.quality_policy())
     if (not all(map(math.isfinite, quality.values()))
             or quality["min_width"] <= 0 or quality["min_height"] <= 0
             or not 0 < quality["min_area_ratio"] <= 1 or quality["min_laplacian_var"] <= 0
             or not 0 <= quality["min_brightness"] < quality["max_brightness"] <= 255):
         raise PadUnavailable()
+    pad = configured_pad()
     artifacts = engine.attendance_artifacts()
     if engine.get_model_version() != artifacts["recognition"]:
         raise PadUnavailable()
@@ -217,7 +223,16 @@ def attendance_policy():
                          {"id": engine.MODEL_ID, "preprocessing": engine.PREPROCESSING_VERSION,
                           "dimension": engine.DIMENSION, "detectionSize": engine.det_size, **artifacts},
                          [MAX_IMAGE_BYTES, MAX_SIDE, MAX_PIXELS, MAX_REQUEST_BYTES])
-    return pad, quality, policy
+    return pad, MappingProxyType(quality), policy
+
+
+def attendance_policy():
+    """Use the first fully validated policy until restart; failed loads are retried."""
+    global _attendance_policy
+    with _attendance_policy_lock:
+        if _attendance_policy is None:
+            _attendance_policy = _validate_attendance_policy()
+        return _attendance_policy
 
 
 def attendance_inference(img, frame_sha):

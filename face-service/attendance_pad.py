@@ -6,8 +6,10 @@ import json
 import math
 import os
 import re
-from functools import lru_cache
+from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Mapping
 
 import cv2
 import numpy as np
@@ -79,9 +81,15 @@ def minifas_crop_bounds(shape, bbox):
     return left, top, right, bottom
 
 
+@dataclass(frozen=True, init=False, eq=False)
 class PadModel:
-    INTERPOLATION = {"linear": cv2.INTER_LINEAR, "area": cv2.INTER_AREA,
-                     "nearest": cv2.INTER_NEAREST, "cubic": cv2.INTER_CUBIC}
+    schema: int
+    config: Mapping[str, Any]
+    profile_sha: str
+    session: Any
+
+    INTERPOLATION = MappingProxyType({"linear": cv2.INTER_LINEAR, "area": cv2.INTER_AREA,
+                                      "nearest": cv2.INTER_NEAREST, "cubic": cv2.INTER_CUBIC})
 
     def __init__(self, config, profile_sha, artifact, session_factory):
         required = {"schema", "artifactSha256", "input", "output", "width", "height", "layout",
@@ -94,7 +102,6 @@ class PadModel:
             required.add("decision")
         if set(config) != required:
             raise PadUnavailable()
-        self.schema = schema
         c = config
         if schema == 2 and (c["region"] != "minifas-2.7-shift-inward"
                             or c["outputKind"] != "probability"
@@ -122,12 +129,14 @@ class PadModel:
                 or (c["scale"], c["mean"], c["std"]) != (1, [0, 0, 0], [1, 1, 1])
                 or (c["classes"], c["liveIndex"]) != (3, 1)):
             raise PadUnavailable()
-        self.config = c
-        self.profile_sha = profile_sha
-        self.session = session_factory(artifact, providers=["CPUExecutionProvider"])
+        session = session_factory(artifact, providers=["CPUExecutionProvider"])
         shape = [1, c["height"], c["width"], 3] if c["layout"] == "NHWC" else [1, 3, c["height"], c["width"]]
-        self._check_node(self.session.get_inputs(), c["input"], shape)
-        self._check_node(self.session.get_outputs(), c["output"], [1, c["classes"]])
+        self._check_node(session.get_inputs(), c["input"], shape)
+        self._check_node(session.get_outputs(), c["output"], [1, c["classes"]])
+        object.__setattr__(self, "schema", schema)
+        object.__setattr__(self, "config", MappingProxyType(dict(c, mean=tuple(c["mean"]), std=tuple(c["std"]))))
+        object.__setattr__(self, "profile_sha", profile_sha)
+        object.__setattr__(self, "session", session)
 
     @staticmethod
     def _check_node(nodes, name, shape):
@@ -181,7 +190,6 @@ class PadModel:
         return self.evaluate(image, bbox)[0]
 
 
-@lru_cache(maxsize=1)
 def load_pad(profile_path, profile_sha, artifact_path):
     try:
         content = pinned_bytes(profile_path, profile_sha, 64 * 1024)
